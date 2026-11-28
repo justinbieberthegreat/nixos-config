@@ -1,28 +1,51 @@
 { inputs, config, pkgs, ... }:
+let
+  gameDir = "/home/gatinho/GOG Games/Stardew Valley";
+
+  stardew-valley = pkgs.writeShellScriptBin "stardew-valley" ''
+    export TMPDIR=/tmp
+    # .NET self-contained apps are happiest with a writable, known extract dir
+    export "''${XDG_CACHE_HOME:-$HOME/.cache}/dotnet-bundle"
+
+    # Desktop launchers have no terminal, so keep a log
+    logdir="''${XDG_STATE_HOME:-$HOME/.local/state}/stardew-valley"
+    mkdir -p "$logdir" "$DOTNET_BUNDLE_EXTRACT_BASE_DIR"
+    exec >"$logdir/launch.log" 2>&1
+
+    cd "${gameDir}"
+    exec ${pkgs.steam-run}/bin/steam-run ./start.sh "$@"
+  '';
+in
 
 {
   home.username = "gatinho";
   home.homeDirectory = "/home/gatinho";
 
   home.stateVersion = "26.05"; 
-
-  home.packages = with pkgs; [
-  pkgs.fzf
-  jq
-  whitesur-gtk-theme
-  whitesur-icon-theme
-  (import ./ocr-scan.nix { inherit pkgs; })
-  ];
-  
-gtk.enable = true;
-
-home.pointerCursor = {
+   
+  home.pointerCursor = {
   package = pkgs.capitaine-cursors;
   name = "capitaine-cursors";
   size = 25;
   gtk.enable = true;
   x11.enable = true;
 };
+
+gtk.gtk3.extraConfig.gtk-im-module = "fcitx";
+gtk.gtk4.extraConfig.gtk-im-module = "fcitx";
+
+  home.packages = with pkgs; [
+  pkgs.fzf
+  stardew-valley
+  jq
+  whitesur-gtk-theme
+
+  (import ./ocr-scan.nix { inherit pkgs; })
+  ];
+  
+gtk.enable = true;
+
+
 xdg.configFile."mpv/scripts/skip.lua".source =
   "${pkgs.ani-skip}/share/mpv/scripts/skip.lua";
 
@@ -37,7 +60,9 @@ xdg.configFile."mpv/scripts/skip.lua".source =
       fcitx5-gtk
     ];
   };
-};  
+}; 
+
+
   programs.home-manager.enable = true;programs.fish = {
   enable = true;
   interactiveShellInit = ''
@@ -111,15 +136,20 @@ xdg.configFile."fontconfig/fonts.conf".text = ''
     "Xft.antialias" = 1;
     "Xft.rgba" = "rgb";
 };
+  xdg.desktopEntries.stardew-valley-nix = {
+    name = "Stardew Valley";
+    exec = "${stardew-valley}/bin/stardew-valley";
+    icon = "/home/gatinho/.local/share/macos-like/prebuilt/Light/apps/scalable/stardew-valley.svg";
+    categories = [ "Game" ];
+    terminal = false;
+  };
+
    programs.bat = {
    enable = true;
    config = {
      theme = "Nord"; 
      };
    };
-   home.file."./niri/config.kdl".source = ./niri/config.kdl;
-   home.file."./hypr/hypridle.conf".source = ./hypr/hypridle.conf;
-   home.file."./fastfetch/config.jsonc".source = ./fastfetch/config.jsonc;
    xdg.configFile."mpv/scripts/mpvacious".source =
    config.lib.file.mkOutOfStoreSymlink "/home/gatinho/mpvacious";
 }

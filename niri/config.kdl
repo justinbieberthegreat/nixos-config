@@ -55,7 +55,7 @@ input {
     focus-follows-mouse max-scroll-amount="10%"
 }
  cursor {
-	 xcursor-theme "capitaine-cursors"
+	 xcursor-theme "macOS"
 	 xcursor-size 24
  }
 

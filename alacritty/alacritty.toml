@@ -1,0 +1,29 @@
+[window]
+padding = { x = 14, y = 14 }
+decorations = "none"
+opacity = 0.2
+dynamic_padding = true
+dynamic_title = true
+
+[font]
+size = 12
+
+[font.normal]
+family = "Liga SFMono Nerd Font"
+style = "Regular"
+
+[font.bold]
+family = "Liga SFMono Nerd Font"
+style = "Bold"
+
+[font.italic]
+family = "Liga SFMono Nerd Font"
+style = "Italic"
+
+[font.bold_italic]
+family = "Liga SFMono Nerd Font"
+style = "Bold Italic"
+
+[terminal.shell]
+program = "fish"
+args = ["-l"]

@@ -3,7 +3,7 @@
 {
   imports = [
     ./hardware-configuration.nix
-    inputs.silentSDDM.nixosModules.default
+  
   ];
 
   _module.args.pkgsUnstable = import inputs.nixpkgs-unstable {
@@ -25,69 +25,15 @@
   programs.niri.enable = true;
   programs.kdeconnect.enable = true;
 
-  services.displayManager.sddm = {
-    enable = true;
-    wayland.enable = true;
-  };
-  
+services.displayManager.sddm = {
+  enable = true;
+  wayland.enable = true;
+  package = pkgs.kdePackages.sddm;   # Qt6, required by the theme
+  theme = "echo";
+  extraPackages = [ pkgs.kdePackages.qt5compat ];
+};
+
   programs.firefox.enable = true;
-
-  programs.silentSDDM = {
-    enable = true;
-    theme = "default";
-
-backgrounds = {
- statue = ./love.png;
- };
-
-    settings = {
-      "LockScreen" = {
-        background = "love.png";
-      };
-
-      "LoginScreen" = {
-        background = "love.png";
-      };
-
-      General = {
-        scale = 1.75;
-      };
-
-      "LoginScreen.LoginArea.Username" = {
-        font-family = "SF Pro";
-      };
-
-      "LoginScreen.LoginArea.PasswordInput" = {
-        font-family = "SF Pro";
-        background-color = "#FFFFFF";
-        background-opacity = 0.12;
-        content-color = "#FFFFFF";
-        border-size = 1;
-        border-color = "#FFFFFF";
-        border-radius-left = 15;
-        border-radius-right = 15;
-      };
-"LockScreen.Clock" = {
-  font-size = 84;
-};
-
-"LockScreen.Date" = {
-  font-size = 17;
-};
-
-"LockScreen.Message" = {
-  font-size = 15;
-};
-
-      "LoginScreen.LoginArea.LoginButton" = {
-        hide-if-not-needed = true;
-      };
-    };
-
-    profileIcons = {
-      gatinho = ./kitty.png;
-    };
-  };
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   services.gvfs.enable = true;
@@ -103,6 +49,7 @@ backgrounds = {
     enable = true;
     pulse.enable = true;
   };
+
 
   services.libinput.enable = true;
 
@@ -122,15 +69,14 @@ backgrounds = {
     packages = with pkgs; [
       alacritty
       discord
-      sqlite
-      playerctl
-      woeusb-ng
+      thunderbird
       gradle_8
       quickshell
       proton-vpn
       fastfetch
       overskride
       nautilus
+      steam-run
       xwayland-satellite
       neovim
       nwg-look
@@ -194,6 +140,7 @@ inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.chatgpt
     xdg-user-dirs
     pkgsUnstable.ani-cli
     mpv
+    (pkgs.callPackage ./echo-sddm.nix { src = inputs.echo-sddm-src; })
     helium
     (pkgs.callPackage ./package.nix { src = inputs.dl-desktop-src; })
     jdk21
