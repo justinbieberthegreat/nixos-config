@@ -76,11 +76,6 @@ Page {
             }
         }
 
-        Label {
-            Layout.fillWidth: true
-            text: "Saved automatically on this device"
-            color: Theme.dim
-            font.pixelSize: 12
-        }
+
     }
 }

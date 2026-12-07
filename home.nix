@@ -20,6 +20,7 @@ in
 {
   home.username = "gatinho";
   home.homeDirectory = "/home/gatinho";
+  nixpkgs.config.allowUnfree = true;
 
   home.stateVersion = "26.05"; 
    
@@ -36,6 +37,7 @@ gtk.gtk4.extraConfig.gtk-im-module = "fcitx";
 
   home.packages = with pkgs; [
   pkgs.fzf
+  (pkgs.callPackage ./pkgs/tango/package.nix { })
   stardew-valley
   jq
   whitesur-gtk-theme
@@ -70,6 +72,7 @@ xdg.configFile."mpv/scripts/skip.lua".source =
   '';
   shellAliases = {
     ls = "lsd";
+    t = "tango";
     l = "ls -l";
     ac = "ani-cli";
     la = "ls -a";

@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
 
-// Clipboard history popup. Separate from Launcher.qml, but built from the same glass tokens,
-// radii, fonts, search pill, keycaps, tile selection and open animation.
+// Clipboard history popup in the Spotlight style of Launcher.qml: same glass tokens, sizes,
+// fonts, search field, keycaps, accent selection and open animation.
 //
 //   Toggle it with:   qs ipc call clipboard toggle      (also: open / close)
 //
@@ -24,7 +25,7 @@ Scope {
 
     // ---------- size ----------
     // Keep this equal to the launcher's uiScale so both popups match.
-    readonly property real uiScale: 1
+    readonly property real uiScale: 1.1
     function px(v) { return Math.round(v * uiScale) }
 
     // ---------- fonts ----------
@@ -41,65 +42,77 @@ Scope {
     // Image previews are decoded once into this folder (a tmpfs, so it is gone after logout).
     readonly property string thumbDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/qs-clipboard"
 
+    // ---------- scrolling ----------
+    // Rows moved by one mouse-wheel notch.
+    readonly property real wheelRows: 3
+    // How fast the glide settles, in ms: every this-many ms the list covers ~63% of the distance still to go.
+    // Lower = snappier, higher = floatier. A scroll is visually at rest after roughly 4x this.
+    readonly property int scrollGlideMs: 60
+
     // ---------- layout (same Spotlight proportions as Launcher.qml) ----------
     readonly property int visibleRows: 7
     readonly property int maxItems: 30            // newest N history entries are loaded
-    readonly property int rowH: px(48)            // two-line result row
-    readonly property int iconSize: px(32)
-    readonly property int padding: px(6)
-    readonly property int searchH: px(38)
-    readonly property int bottomPad: px(10)       // extra air under the last result
-    readonly property int panelRadius: px(30)
-    readonly property int fsSearch: px(18)
-    readonly property int fsName: px(15)
+    readonly property int rowH: px(46)            // two-line result row
+    readonly property int iconSize: px(30)
+    readonly property int searchH: px(46)
+    readonly property int panelRadius: px(16)
+    readonly property int fsSearch: px(19)
+    readonly property int fsName: px(14)
     readonly property int fsSub: px(12)
-    readonly property int fsSmall: px(13)
-    readonly property int fsKey: px(11)
-    readonly property int panelWidth: px(640)
+    readonly property int fsSmall: px(14)
+    readonly property int fsKey: px(12)
+    readonly property int panelWidth: px(600)
     readonly property int rowsShown: Math.max(2, Math.min(visibleRows, results.length))
-    // padding + search + gap + list + bottom air + padding
-    readonly property int panelHeight: 2 * padding + searchH + px(6) + rowsShown * rowH + bottomPad
+    // search + hairline + gap + list + air under the list
+    readonly property int panelHeight: searchH + 1 + px(6) + rowsShown * rowH + px(8)
 
-    // ---------- theme (same tokens as Launcher.qml) ----------
-    // false = quiet, neutral dark (default). true = the macOS Light look.
-    // There is no real backdrop blur here, so the panel is kept opaque.
+    // ---------- theme ----------
+    // false = Spotlight in dark mode (default). true = Spotlight in light mode.
+    // There is no real backdrop blur here, so the panel is kept opaque. To let the wallpaper shine through,
+    // lower the "ff" alpha in panelTop / panelBottom (e.g. "#d6262629"); without blur it gets busy fast.
     readonly property bool light: false
 
-    readonly property color glassBorder:    light ? "#3a000000" : "#1fffffff"   // hairline edge
+    readonly property color glassBorder:    light ? "#38000000" : "#24ffffff"   // hairline edge
     readonly property color glassHighlight: light ? "#b3ffffff" : "#14ffffff"   // faint top edge
-    readonly property color rimInner:       light ? "#c8ffffff" : "#06ffffff"
+    readonly property color rimInner:       light ? "#99ffffff" : "#06ffffff"
 
-    readonly property color panelTop:       light ? "#fbf7f9fd" : "#ff161618"
-    readonly property color panelBottom:    light ? "#f9eef3fb" : "#ff111113"
+    readonly property color panelTop:       light ? "#fff2f2f4" : "#ff262629"
+    readonly property color panelBottom:    light ? "#ffeaeaed" : "#ff212124"
 
-    // Drop shadow: two truly blurred layers (same as Launcher.qml). A wide, faint ambient shadow plus
-    // a tight contact shadow right under the edge. Smooth on white, invisible on dark wallpapers.
+    // Drop shadow: two truly blurred layers (needs Qt 6.7+ for RectangularShadow). A wide, faint ambient
+    // shadow plus a tight contact shadow right under the edge. Smooth on white, invisible on dark wallpapers.
     readonly property color shadowAmbient:  light ? "#2e000000" : "#3d000000"
     readonly property color shadowContact:  light ? "#1f000000" : "#33000000"
 
     readonly property color sheenTop:       light ? "#16ffffff" : "#09ffffff"
     readonly property color sheenMid:       light ? "#06ffffff" : "#03ffffff"
 
-    readonly property color textColor:      light ? "#d9000000" : "#fff2f2f4"   // label
-    readonly property color textSoft:       light ? "#d9000000" : "#ffc9c9ce"   // label of rows that are not selected
-    readonly property color dimColor:       light ? "#993c3c43" : "#ff8d8d94"   // secondary label
-    readonly property color searchHintColor:light ? "#8c3c3c43" : "#ff6f6f76"
+    readonly property color textColor:      light ? "#ff1d1d1f" : "#fff5f5f7"   // label
+    readonly property color dimColor:       light ? "#ff56565b" : "#ffa9a9ae"   // secondary label, section titles
+    readonly property color searchHintColor:light ? "#ff56565b" : "#ffa9a9ae"   // magnifier
+    readonly property color placeholderColor: light ? "#ff6b6b70" : "#ff9d9da3" // "Search"
 
-    readonly property color tileSelected:   light ? "#2e3c3c43" : "#17ffffff"   // selected row: neutral, no accent
-    readonly property color tilePressed:    light ? "#453c3c43" : "#26ffffff"
-    readonly property color tileEdge:       light ? "#00000000" : "#0fffffff"   // hairline around the selected row
+    // Selected row: the system accent, like Spotlight. Change it to taste (graphite "#ff6b6b70", purple "#ff8e4ec6",
+    // pink "#ffd93f7a", orange "#ffe0701a").
+    readonly property color accent:         "#ff0a62e8"
+    readonly property color accentPressed:  "#ff0953c4"
+    readonly property color accentText:       "#ffffffff"
+    readonly property color accentClear:    Qt.alpha(accent, 0)   // fully clear, same hue: fades in/out without a dark halo
 
-    readonly property color divider:        light ? "#2e3c3c43" : "#14ffffff"
+    readonly property color divider:        light ? "#1f000000" : "#1affffff"
     readonly property color selectionHi:    light ? "#4d0a84ff" : "#40ffffff"
-    readonly property color keycapColor:    light ? "#b8ffffff" : "#12ffffff"
-    readonly property color keycapBorder:   light ? "#1f000000" : "#1affffff"
+    readonly property color keycapColor:    light ? "#b3ffffff" : "#1fffffff"
+    readonly property color keycapBorder:   light ? "#40000000" : "#33ffffff"
 
     readonly property color thumbIdle:      light ? "#4d3c3c43" : "#40ffffff"
     readonly property color thumbHover:     light ? "#803c3c43" : "#66ffffff"
     readonly property color thumbDrag:      light ? "#b33c3c43" : "#8cffffff"
 
     // clipboard-only: the round copy button, and the url / image kind tiles (muted in the dark theme)
-    readonly property color copyBtnColor:   light ? "#dfe2e9" : "#2a2a2e"
+    readonly property color accentSub:      "#d9ffffff"   // secondary label on the selected (blue) row
+    readonly property color accentButton:   "#ff3b81ed"   // copy button on the selected row
+    readonly property color accentTileEdge: "#59ffffff"   // hairline around kind tiles on the selected row
+    readonly property color copyBtnColor:   light ? "#dfe2e9" : "#2e2e32"
     readonly property color urlTop:         light ? "#ff4fb0ff" : "#ff5b8fd6"
     readonly property color urlBottom:      light ? "#ff0a6cff" : "#ff3b6cb8"
     readonly property color imgTop:         light ? "#ff5ee08a" : "#ff5fae7e"
@@ -334,32 +347,74 @@ Scope {
                     hoverGate.restart()
                     card.ready = false
                     card.opacity = 0
-                    card.scale = 0.985
+                    card.scale = 0.965
                     openAnim.restart()
                     input.forceActiveFocus()
                 } else {
                     openAnim.stop()
                     hoverGate.stop()
+                    glide.running = false
                     card.ready = false
                 }
             }
 
-            // Keeps the selected row in view with a short glide instead of a hard jump.
+            // ---------- smooth scrolling ----------
+            // Wheel, keyboard and scrollbar clicks only move scrollTarget (where the list is heading).
+            // Every frame the list then covers a fixed fraction of the distance that is left (exponential
+            // ease-out, independent of the frame rate): it reacts on the very next frame, and quick wheel
+            // spins pile up into one long, continuous glide.
+            property real scrollTarget: 0
+
+            function clampY(y) {
+                const maxY = view.originY + Math.max(0, view.contentHeight - view.height)
+                return Math.max(view.originY, Math.min(maxY, y))
+            }
+            // Where the list is heading, or where it is when it is standing still.
+            function destination() { return glide.running ? scrollTarget : view.contentY }
+            function scrollTo(y) {
+                scrollTarget = Math.round(clampY(y))
+                if (Math.abs(scrollTarget - view.contentY) > 0.5) glide.running = true
+            }
+            function scrollBy(dy) { scrollTo(destination() + dy) }
+            // No glide: touchpad fingers and the scrollbar thumb follow the pointer 1:1.
+            function setScrollImmediately(y) {
+                glide.running = false
+                view.contentY = clampY(y)
+                scrollTarget = view.contentY
+            }
+
+            FrameAnimation {
+                id: glide
+                onTriggered: {
+                    // grabbing the list with touch hands control back to the Flickable
+                    if (view.dragging || view.flicking) { glide.running = false; return }
+                    const target = win.clampY(win.scrollTarget)
+                    const dist = target - view.contentY
+                    if (Math.abs(dist) < 1) {
+                        view.contentY = target
+                        glide.running = false
+                        return
+                    }
+                    const dtMs = Math.min(frameTime, 0.05) * 1000
+                    view.contentY += dist * (1 - Math.exp(-dtMs / root.scrollGlideMs))
+                }
+            }
+
+            // Keeps the selected row in view (glides there, measured from where the list is heading).
             function ensureVisible() {
                 if (root.mouseSel) return
                 const top = view.originY + root.selected * root.rowH
                 const bottom = top + root.rowH
-                const cur = scrollAnim.running ? scrollAnim.to : view.contentY
+                const cur = destination()
                 let y = cur
                 if (top < y) y = top
                 else if (bottom > y + view.height) y = bottom - view.height
-                if (Math.abs(y - cur) > 0.5) win.scrollTo(y)
+                if (Math.abs(y - cur) > 0.5) scrollTo(y)
             }
             function resetScroll() {
-                scrollAnim.stop()
-                view.directScroll = true
+                glide.running = false
                 view.positionViewAtBeginning()
-                view.directScroll = false
+                scrollTarget = view.contentY
             }
 
             Connections {
@@ -374,22 +429,6 @@ Scope {
                 }
             }
 
-            // Scroll to y while preserving velocity when another input retargets the movement.
-            function scrollTo(y) {
-                const maxY = view.originY + Math.max(0, view.contentHeight - view.height)
-                const to = Math.max(view.originY, Math.min(maxY, y))
-                const cur = scrollAnim.running ? scrollAnim.to : view.contentY
-                if (Math.abs(to - cur) < 0.5) return
-                view.contentY = to
-            }
-
-            function setScrollImmediately(y) {
-                scrollAnim.stop()
-                view.directScroll = true
-                view.contentY = y
-                view.directScroll = false
-            }
-
             // Open: a quick fade and a slight grow from the top edge.
             ParallelAnimation {
                 id: openAnim
@@ -399,16 +438,16 @@ Scope {
                     property: "opacity"
                     from: 0
                     to: 1
-                    duration: 90
+                    duration: 110
                     easing.type: Easing.OutCubic
                 }
 
                 NumberAnimation {
                     target: card
                     property: "scale"
-                    from: 0.985
+                    from: 0.965
                     to: 1
-                    duration: 110
+                    duration: 190
                     easing.type: Easing.OutCubic
                 }
 
@@ -437,7 +476,7 @@ Scope {
                     radius: root.panelRadius
                     antialiasing: true
                     opacity: 0
-                    scale: 0.985
+                    scale: 0.965
                     transformOrigin: Item.Top
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: root.panelTop }
@@ -511,7 +550,7 @@ Scope {
                     Item {
                         id: content
                         anchors.fill: parent
-                        anchors.margins: root.padding
+                        clip: true
 
                         // ---------- search bar (no box: the card itself is the bar) ----------
                         Item {
@@ -521,44 +560,54 @@ Scope {
                             anchors.right: parent.right
                             height: root.searchH
 
-                            // clipboard glyph, drawn so it doesn't depend on the icon theme
+                            // clipboard glyph: a smooth vector outline (no icon theme needed), same box and
+                            // line weight as the launcher's magnifier
                             Item {
                                 id: glass
                                 anchors.left: parent.left
-                                anchors.leftMargin: root.px(12)
+                                anchors.leftMargin: root.px(16)
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: root.px(20)
-                                height: root.px(20)
-                                Rectangle {
-                                    x: root.px(2); y: root.px(3)
-                                    width: root.px(16); height: root.px(16)
-                                    radius: root.px(4)
-                                    color: "transparent"
-                                    border.width: 2
-                                    border.color: root.searchHintColor
-                                }
-                                Rectangle {
-                                    x: root.px(6); y: root.px(0.5)
-                                    width: root.px(8); height: root.px(5)
-                                    radius: root.px(2)
-                                    color: root.panelTop
-                                    border.width: 2
-                                    border.color: root.searchHintColor
+                                width: root.px(16)
+                                height: root.px(16)
+
+                                Shape {
+                                    // drawn on a 16 x 16 grid, scaled with uiScale
+                                    width: 16
+                                    height: 16
+                                    scale: root.uiScale
+                                    transformOrigin: Item.TopLeft
+                                    preferredRendererType: Shape.CurveRenderer
+
+                                    ShapePath {
+                                        strokeColor: root.searchHintColor
+                                        strokeWidth: 1.6
+                                        fillColor: "transparent"
+                                        capStyle: ShapePath.RoundCap
+                                        joinStyle: ShapePath.RoundJoin
+                                        // board (open at the top where the clip sits), clip, two text lines
+                                        PathSvg {
+                                            path: "M 5.25 3 H 4.75 A 2.25 2.25 0 0 0 2.5 5.25 V 12.5 A 2.25 2.25 0 0 0 4.75 14.75 H 11.25 A 2.25 2.25 0 0 0 13.5 12.5 V 5.25 A 2.25 2.25 0 0 0 11.25 3 H 10.75 "
+                                                + "M 6.65 1.25 H 9.35 A 1.4 1.4 0 0 1 10.75 2.65 V 3.1 A 1.4 1.4 0 0 1 9.35 4.5 H 6.65 A 1.4 1.4 0 0 1 5.25 3.1 V 2.65 A 1.4 1.4 0 0 1 6.65 1.25 Z "
+                                                + "M 5.5 7.6 H 10.5 "
+                                                + "M 5.5 10.8 H 8.5"
+                                        }
+                                    }
                                 }
                             }
 
                             TextInput {
                                 id: input
                                 anchors.left: glass.right
-                                anchors.leftMargin: root.px(14)
+                                anchors.leftMargin: root.px(12)
                                 anchors.right: parent.right
-                                anchors.rightMargin: root.px(11)
+                                anchors.rightMargin: root.px(16)
                                 anchors.verticalCenter: parent.verticalCenter
                                 clip: true
                                 focus: true
                                 text: root.query
                                 font.family: root.fontFamily
                                 font.pixelSize: root.fsSearch
+                                font.weight: Font.Light
                                 color: root.textColor
                                 selectionColor: root.selectionHi
                                 selectedTextColor: root.textColor
@@ -570,7 +619,8 @@ Scope {
                                     text: "Clipboard"
                                     font.family: root.fontFamily
                                     font.pixelSize: root.fsSearch
-                                    color: root.dimColor
+                                    font.weight: Font.Light
+                                    color: root.placeholderColor
                                 }
 
                                 Keys.onPressed: event => {
@@ -605,8 +655,6 @@ Scope {
                             anchors.top: searchBox.bottom
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.leftMargin: -root.padding
-                            anchors.rightMargin: -root.padding
                             height: 1
                             color: root.divider
                         }
@@ -615,11 +663,13 @@ Scope {
                         Item {
                             id: listWrap
                             anchors.top: searchBox.bottom
-                            anchors.topMargin: root.px(6)
+                            anchors.topMargin: 1 + root.px(6)
                             anchors.bottom: parent.bottom
-                            anchors.bottomMargin: root.bottomPad
+                            anchors.bottomMargin: root.px(8)
                             anchors.left: parent.left
+                            anchors.leftMargin: root.px(8)
                             anchors.right: parent.right
+                            anchors.rightMargin: root.px(8)
 
                             ListView {
                                 id: view
@@ -627,19 +677,11 @@ Scope {
                                 anchors.rightMargin: bar.visible ? root.px(14) : 0
                                 clip: true
                                 reuseItems: false
+                                // build rows ahead of the view so scrolling never waits on creating them
+                                cacheBuffer: root.rowH * 12
                                 boundsBehavior: Flickable.StopAtBounds
                                 interactive: contentHeight > height
                                 model: root.results
-                                property bool directScroll: false
-
-                                Behavior on contentY {
-                                    enabled: !view.directScroll
-                                    SmoothedAnimation {
-                                        id: scrollAnim
-                                        velocity: 3200
-                                        maximumEasingTime: 85
-                                    }
-                                }
 
                                 // Zen / Firefox style smooth wheel scrolling (same as the launcher).
                                 WheelHandler {
@@ -647,11 +689,11 @@ Scope {
 
                                     onWheel: event => {
                                         if (event.pixelDelta.y !== 0) {
-                                            const maxY = view.originY + Math.max(0, view.contentHeight - view.height)
-                                            win.setScrollImmediately(Math.max(view.originY, Math.min(maxY, view.contentY - event.pixelDelta.y)))
+                                            // precision touchpad: the list follows the fingers 1:1
+                                            win.setScrollImmediately(view.contentY - event.pixelDelta.y)
                                         } else {
-                                            const cur = scrollAnim.running ? scrollAnim.to : view.contentY
-                                            win.scrollTo(cur - event.angleDelta.y / 120 * root.rowH * 2)
+                                            // mouse wheel: every notch moves the destination, the glide does the rest
+                                            win.scrollBy(-event.angleDelta.y / 120 * root.rowH * root.wheelRows)
                                         }
                                         event.accepted = true
                                     }
@@ -670,11 +712,9 @@ Scope {
                                         anchors.fill: parent
                                         anchors.topMargin: 1
                                         anchors.bottomMargin: 1
-                                        radius: root.px(13)
-                                        color: area.pressed ? root.tilePressed : (entry.sel ? root.tileSelected : "transparent")
-                                        border.width: entry.sel ? 1 : 0
-                                        border.color: root.tileEdge
-                                        Behavior on color { ColorAnimation { duration: 60 } }
+                                        radius: root.px(9)
+                                        color: area.pressed ? root.accentPressed : (entry.sel ? root.accent : root.accentClear)
+                                        Behavior on color { ColorAnimation { duration: 80; easing.type: Easing.OutQuad } }
                                     }
 
                                     // kind icon (drawn, no icon theme needed): page / link / picture
@@ -713,6 +753,8 @@ Scope {
                                             visible: entry.modelData.kind === "url"
                                             anchors.fill: parent
                                             radius: root.px(8)
+                                            border.width: entry.sel ? 1 : 0
+                                            border.color: root.accentTileEdge
                                             gradient: Gradient {
                                                 GradientStop { position: 0.0; color: root.urlTop }
                                                 GradientStop { position: 1.0; color: root.urlBottom }
@@ -754,6 +796,8 @@ Scope {
                                             visible: (entry.modelData.kind === "image" && !kindIcon.hasThumb) || entry.modelData.kind === "binary"
                                             anchors.fill: parent
                                             radius: root.px(8)
+                                            border.width: entry.sel ? 1 : 0
+                                            border.color: root.accentTileEdge
                                             gradient: Gradient {
                                                 GradientStop { position: 0.0; color: root.imgTop }
                                                 GradientStop { position: 1.0; color: root.imgBottom }
@@ -778,14 +822,17 @@ Scope {
                                         width: root.px(26)
                                         height: root.px(26)
                                         radius: width / 2
-                                        color: root.copyBtnColor
+                                        color: entry.sel ? root.accentButton : root.copyBtnColor
+                                        property color glyph: entry.sel ? root.accentText : root.dimColor
+                                        Behavior on color { ColorAnimation { duration: 80; easing.type: Easing.OutQuad } }
+                                        Behavior on glyph { ColorAnimation { duration: 80; easing.type: Easing.OutQuad } }
                                         Rectangle {
                                             x: root.px(10); y: root.px(6)
                                             width: root.px(9); height: root.px(11)
                                             radius: root.px(2)
                                             color: "transparent"
                                             border.width: 1
-                                            border.color: root.dimColor
+                                            border.color: copyBtn.glyph
                                         }
                                         Rectangle {
                                             x: root.px(7); y: root.px(9)
@@ -793,7 +840,7 @@ Scope {
                                             radius: root.px(2)
                                             color: copyBtn.color
                                             border.width: 1
-                                            border.color: root.dimColor
+                                            border.color: copyBtn.glyph
                                         }
                                     }
 
@@ -804,14 +851,40 @@ Scope {
                                         anchors.rightMargin: root.px(12)
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: root.px(1)
-                                        Text {
+                                        // Title: Normal and Medium weight stacked and cross-faded, so the text
+                                        // gets its "bolder when selected" emphasis without a hard weight swap.
+                                        Item {
+                                            id: titleBox
                                             width: parent.width
-                                            text: entry.modelData.title
-                                            elide: Text.ElideRight
-                                            maximumLineCount: 1
-                                            font.family: root.fontFamilyText
-                                            font.pixelSize: root.fsName
-                                            color: entry.sel ? root.textColor : root.textSoft
+                                            height: titleNormal.implicitHeight
+                                            property real mix: entry.sel ? 1 : 0
+                                            Behavior on mix { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
+                                            Text {
+                                                id: titleNormal
+                                                width: parent.width
+                                                opacity: 1 - titleBox.mix
+                                                text: entry.modelData.title
+                                                elide: Text.ElideRight
+                                                maximumLineCount: 1
+                                                font.family: root.fontFamilyText
+                                                font.pixelSize: root.fsName
+                                                font.weight: Font.Normal
+                                                color: entry.sel ? root.accentText : root.textColor
+                                                Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                                            }
+                                            Text {
+                                                width: parent.width
+                                                opacity: titleBox.mix
+                                                visible: opacity > 0
+                                                text: entry.modelData.title
+                                                elide: Text.ElideRight
+                                                maximumLineCount: 1
+                                                font.family: root.fontFamilyText
+                                                font.pixelSize: root.fsName
+                                                font.weight: Font.Medium
+                                                color: root.accentText
+                                            }
                                         }
                                         Text {
                                             width: parent.width
@@ -820,7 +893,8 @@ Scope {
                                             maximumLineCount: 1
                                             font.family: root.fontFamilyText
                                             font.pixelSize: root.fsSub
-                                            color: root.dimColor
+                                            color: entry.sel ? root.accentSub : root.dimColor
+                                            Behavior on color { ColorAnimation { duration: 80; easing.type: Easing.OutQuad } }
                                         }
                                     }
 
@@ -889,7 +963,7 @@ Scope {
                                     onPressed: m => {
                                         const onThumb = m.y >= thumb.y && m.y <= thumb.y + thumb.height
                                         grab = onThumb ? m.y - thumb.y : thumb.height / 2
-                                        if (onThumb) scrollAnim.stop()
+                                        if (onThumb) glide.running = false
                                         else win.scrollTo(yFor(m.y))
                                     }
                                     onPositionChanged: m => {
@@ -909,7 +983,7 @@ Scope {
                                     text: root.query.trim() === "" ? "Clipboard history is empty" : "No matches"
                                     font.family: root.fontFamily
                                     font.pixelSize: root.px(17)
-                                    font.bold: true
+                                    font.weight: Font.DemiBold
                                     color: root.textColor
                                 }
                                 Text {

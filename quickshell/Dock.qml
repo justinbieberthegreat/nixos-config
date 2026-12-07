@@ -18,6 +18,11 @@ Scope {
         "org.gnome.gitlab.somas.Apostrophe"
     ]
     property int initTrigger: 0
+    // Always-visible mode: the dock stays up and reserves a strip at the bottom of the screen (like a bar).
+    // Toggle with:  qs ipc call dock toggle   (bind it to a key in your compositor). Saved across restarts.
+    property bool alwaysShow: false
+    // gap kept between the top of the dock and the windows above it while the dock is always shown
+    readonly property int reserveGap: 6
     // Folders shown right next to the Trash. "~" is expanded to $HOME.
     property var folders: ["~/Downloads"]
 
@@ -39,6 +44,7 @@ Scope {
             const savedFolders = adapter.folders
             if (savedFolders !== undefined && savedFolders !== null)
                 root.folders = Array.from(savedFolders)
+            root.alwaysShow = adapter.alwaysShow === true
         }
         onAdapterUpdated: writeAdapter()
         JsonAdapter {
@@ -49,6 +55,7 @@ Scope {
                 "org.gnome.gitlab.somas.Apostrophe"
             ]
             property list<string> folders: ["~/Downloads"]
+            property bool alwaysShow: false
         }
     }
 
@@ -90,6 +97,20 @@ Scope {
         next.splice(Math.max(0, Math.min(index, next.length)), 0, value)
         if (next.join("\n") !== root.pinned.join("\n"))
             root.savePinned(next)
+    }
+
+    // ---------- always-visible mode ----------
+    function setAlwaysShow(on) {
+        root.alwaysShow = on
+        dockPrefs.adapter.alwaysShow = on
+    }
+
+    // Niri:  Mod+Shift+D { spawn "qs" "ipc" "call" "dock" "toggle"; }
+    IpcHandler {
+        target: "dock"
+        function toggle(): void { root.setAlwaysShow(!root.alwaysShow) }
+        function enable(): void { root.setAlwaysShow(true) }
+        function disable(): void { root.setAlwaysShow(false) }
     }
 
     // ---------- folders ----------
@@ -156,7 +177,7 @@ Scope {
         interval: 500
         running: true
         repeat: false
-        onTriggered: root.initTrigger++
+        onTriggered: { root.dropLookups(); root.initTrigger++ }
     }
 
     // ---------- dock look ----------
@@ -167,7 +188,7 @@ Scope {
     readonly property bool darkDock: true
 
     // Glass density: lower values let more compositor blur show through.
-    readonly property real glassOpacity: 0.3
+    readonly property real glassOpacity: 0.5
     readonly property color dockFillTop: Qt.rgba(0.37, 0.377, 0.405, Math.min(1, 0.92 * glassOpacity))
     readonly property color dockFillBottom: Qt.rgba(0.32, 0.327, 0.355, Math.min(1, 0.92 * glassOpacity))
     // Rim colours (first two hex digits = opacity). dockRimMid is the colour on the straight sides: transparent.
@@ -179,23 +200,14 @@ Scope {
     readonly property color dockGlowBottom: "#14ffffff"
     readonly property color dockGlowFade: "#00ffffff"
     readonly property real dockGlowDepth: 6
-    // divider: a light 1-physical-pixel line that fades out at both ends, with a fainter dark line right
-    // beside it. A light line alone almost vanishes over a bright backdrop and a dark one alone vanishes
-    // over a dark backdrop; together the divider stays readable whatever the glass is blurring.
-    // First two hex digits = opacity. Set separatorShade to "#00000000" for the light line only.
-    // Keep each fade pair the same hue (white->white, black->black): fading towards a different hue would
-    // pass through grey and show up as a dirty tint at the ends of the line.
-    readonly property color separatorColor: "#59ffffff"
-    readonly property color separatorColorFade: "#00ffffff"
-    readonly property color separatorShade: "#26000000"
-    readonly property color separatorShadeFade: "#00000000"
+    // divider: one flat, solid-colour line, 1 physical pixel wide. No gradient, no shade line.
+    // First two hex digits = opacity (#AARRGGBB).
+    readonly property color separatorColor: "#66ffffff"
     readonly property real separatorHeightFrac: 0.75
-    // fade-in when a divider appears (e.g. the first unpinned app opens)
-    readonly property int separatorFadeMs: 200
 
     // Running indicator: small flat white dot
     readonly property int dotSize: 5
-    readonly property color dotColorIdle: "#ffffff"
+    readonly property color dotColorIdle: "#99ffffff"
     readonly property color dotColorFocused: "#ffffff"
     // centred in the strip between the icon slot and the bottom edge of the dock, so it never pokes out
     readonly property int dotGap: Math.round((dockPadBottom - dotSize) / 2)
@@ -224,7 +236,7 @@ Scope {
     // iconInsetFrac is the transparent margin the icon theme bakes into every icon (WhiteSur: ~6.8% per side,
     // checked against the icon-width / icon-pitch ratio in screenshots); it is subtracted so the padding is
     // measured to the visible edge of the icon.
-    readonly property int slotSize: 51
+    readonly property int slotSize: 53
     readonly property int gap: 9
     readonly property int sepW: 17
     readonly property real iconInsetFrac: 3 / 44
@@ -275,8 +287,10 @@ Scope {
     property real dragOffX: 0
     property real dragOffY: 0
     readonly property int gapDuration: 240
-    // duration of the dock re-layout when an app opens or closes (dock edges, centring and icons share it)
-    readonly property int layoutDuration: 160
+    // duration of the icon resize when the dock has to shrink to fit the screen
+    readonly property int layoutDuration: 150
+    // how long an icon takes to grow in when an app opens, or shrink away when it closes
+    readonly property int resizeDuration: 170
     readonly property int landDuration: 260
     readonly property real dragThreshold: 10
     readonly property real dropMargin: 30
@@ -308,7 +322,81 @@ Scope {
     }
     Timer { id: launchEnd; interval: 340; onTriggered: if (root.ghostState === "launch") root.ghostState = "idle" }
 
+    // ---------- icons growing in / shrinking away ----------
+    // As on macOS: an opening app's icon grows while the dock widens around it, and a closing one does the
+    // reverse. Each moving icon has ONE number (0..1) that sets both its size and the room it takes.
+    property var shown: []          // the model, plus closed apps that are still shrinking
+    property var progress: ({})     // key -> 0..1, only for icons in motion
+    property bool warmedUp: false   // no animation while the dock first fills up
+    readonly property bool instant: !warmedUp || dragActive || gapSnap
+    onModelChanged: Qt.callLater(root.syncShown)
+    Timer { interval: 1500; running: true; onTriggered: root.warmedUp = true }
+
+    function presenceOf(key) {
+        const t = progress[key]
+        return t === undefined ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * t)     // ease in and out
+    }
+
+    function settleNow() {
+        shown = model.slice()
+        progress = ({})
+    }
+
+    function syncShown() {
+        if (instant) { settleNow(); return }
+        const next = model.slice()
+        const moving = Object.assign({}, progress)
+        const before = {}
+        for (const m of shown) before[m.key] = m
+        for (const m of next) {
+            const old = before[m.key]
+            if (!old) moving[m.key] = 0
+            else if (old.gone && moving[m.key] === undefined) moving[m.key] = 0
+        }
+        // keep what has just disappeared in its old place until it has shrunk
+        let last = -1
+        for (const m of shown) {
+            let i = next.findIndex(n => n.key === m.key)
+            if (i < 0) {
+                i = last + 1
+                next.splice(i, 0, Object.assign({}, m, { gone: true }))
+                if (moving[m.key] === undefined) moving[m.key] = 1
+            }
+            last = i
+        }
+        progress = moving
+        shown = next
+    }
+
+    function stepIcons(frameTime) {
+        // a slow frame (the new app is busy starting) delays the motion instead of making it jump
+        const dt = Math.min(frameTime, 1 / 30) * 1000 / resizeDuration
+        if (dt <= 0) return
+        const gone = {}
+        for (const m of shown) if (m.gone) gone[m.key] = true
+        const moving = {}
+        const finished = {}
+        for (const key in progress) {
+            const t = progress[key] + (gone[key] ? -dt : dt)
+            if (gone[key] && t <= 0) { finished[key] = true; moving[key] = 0 }
+            else if (gone[key] || t < 1) moving[key] = t
+        }
+        progress = moving
+        if (Object.keys(finished).length > 0) {
+            shown = shown.filter(m => !finished[m.key])
+            for (const key in finished) delete moving[key]
+            progress = Object.assign({}, moving)
+        }
+    }
+
+    FrameAnimation {
+        id: iconClock
+        running: Object.keys(root.progress).length > 0
+        onTriggered: root.stepIcons(iconClock.frameTime)
+    }
+
     function beginDrag(item, entry, screenName, size, startScale, offX, offY) {
+        settleNow()
         landClear.stop()
         launchEnd.stop()
         gapRelease.stop()
@@ -422,6 +510,28 @@ Scope {
     // badge diameter as a fraction of the icon size (smaller = smaller badge)
     readonly property real badgeSize: 0.48
 
+    // ---------- click feedback ----------
+    // Holding the button sinks the icon in; letting go springs it back past its normal size and settles.
+    // Icon size while the button is held, as a fraction of its normal size (1 = no squish)
+    readonly property real pressScale: 0.82
+    // how much the icon dims while held (0 = not at all; 0.35 matches the old fixed 65% opacity)
+    readonly property real pressDim: 0.35
+    // The press is a spring, not a timed animation: it keeps its speed when the button goes down or up in the
+    // middle of a movement, so a quick tap, a long hold and a rapid double-click all move continuously
+    // (no jolt when pressing, no kink when releasing).
+    // press-in: stiffness in rad/s (bigger = snappier) and damping (1 = no overshoot)
+    readonly property real pressInOmega: 46
+    readonly property real pressInDamping: 0.9
+    // release: stiffness and damping; lower damping = bigger pop past the normal size (0.44 is about +4%)
+    readonly property real pressOutOmega: 18
+    readonly property real pressOutDamping: 0.44
+    // a very quick click still keeps the icon pressed for this long (ms), so the dip is always visible
+    readonly property int pressMinHold: 70
+    // set to true and a click that focuses an app that is already running makes the icon hop once (the launch
+    // bounce is unchanged). Off by default. Height is a fraction of the icon size.
+    readonly property bool clickHop: false
+    readonly property real clickHopHeight: 0.24
+
     function notificationMatches(h, key, name) {
         const de = (h.desktopEntry || "").toLowerCase()
         const an = (h.appName || "").toLowerCase()
@@ -447,28 +557,60 @@ Scope {
         return Quickshell.iconPath(trashFull ? "user-trash-full" : "user-trash", "user-trash")
     }
 
-    function iconFor(appId, entry) {
-        const overrides = {
-            "chatgpt": "chatgpt",
-            "com.anthropic.claude": "claude-desktop",
-            "codium": "vscodium",
-            "zen-beta": "zen-browser",
-            "helium": "helium"
+    readonly property var iconOverrides: ({
+        "chatgpt": "chatgpt",
+        "com.anthropic.claude": "claude-desktop",
+        "codium": "vscodium",
+        "zen-beta": "zen-browser",
+        "helium": "helium"
+    })
+
+    // DesktopEntries.heuristicLookup is a fuzzy search over every installed app, and every icon asked it once per
+    // open window each time the window list changed (about 210 lookups when one window opened on a dock like
+    // this one, right when the system is busiest starting that app). Results are now remembered. Whenever the
+    // list of installed apps changes the memory is emptied on the spot (so a removed entry is never handed out),
+    // and the dock is refreshed once the changes have stopped coming in, so late-loading entries still show up.
+    readonly property var lookupCache: ({ entry: Object.create(null), key: Object.create(null), icon: Object.create(null) })
+
+    function dropLookups() {
+        lookupCache.entry = Object.create(null)
+        lookupCache.key = Object.create(null)
+        lookupCache.icon = Object.create(null)
+    }
+
+    Connections {
+        target: DesktopEntries.applications
+        function onValuesChanged() {
+            root.dropLookups()
+            lookupSettle.restart()
         }
+    }
+    Timer { id: lookupSettle; interval: 200; onTriggered: root.initTrigger++ }
+
+    function iconFor(appId, entry) {
+        const cache = lookupCache.icon
+        const ck = (appId || "") + "|" + (entry && entry.icon ? entry.icon : "")
+        if (ck in cache) return cache[ck]
         const key = (appId || "").toLowerCase()
-        const name = overrides[key] || (entry && entry.icon ? entry.icon : appId)
-        return Quickshell.iconPath(name, "application-x-executable")
+        const name = iconOverrides[key] || (entry && entry.icon ? entry.icon : appId)
+        const path = Quickshell.iconPath(name, "application-x-executable")
+        cache[ck] = path
+        return path
     }
 
     function entryFor(id) {
-        return DesktopEntries.heuristicLookup(id)
+        const cache = lookupCache.entry
+        if (id in cache) return cache[id]
+        const e = DesktopEntries.heuristicLookup(id)
+        cache[id] = e
+        return e
     }
 
     property var pendingLaunches: []
     property int launchRetryTicks: 0
 
     function launchApp(appId) {
-        const entry = entryFor(appId)
+        const entry = DesktopEntries.heuristicLookup(appId)
         if (entry) {
             entry.execute()
             return
@@ -485,7 +627,7 @@ Scope {
         onTriggered: {
             const waiting = []
             for (const appId of root.pendingLaunches) {
-                const entry = root.entryFor(appId)
+                const entry = DesktopEntries.heuristicLookup(appId)
                 if (entry) entry.execute()
                 else waiting.push(appId)
             }
@@ -502,8 +644,12 @@ Scope {
     }
 
     function keyOf(id) {
+        const cache = lookupCache.key
+        if (id in cache) return cache[id]
         const e = entryFor(id)
-        return (e ? e.id : id).toLowerCase()
+        const k = (e ? e.id : id).toLowerCase()
+        cache[id] = k
+        return k
     }
 
     readonly property var model: {
@@ -611,7 +757,10 @@ Scope {
             }
         }
     }
-    Component.onCompleted: fetch.running = true
+    Component.onCompleted: {
+        syncShown()
+        fetch.running = true
+    }
 
     // ---------- right-click menu overlay ----------
     Variants {
@@ -723,7 +872,7 @@ Scope {
                                         anchors.rightMargin: 12
                                         text: mi.isHeader ? mi.modelData.label : ""
                                         elide: Text.ElideRight
-                                        renderType: Text.NativeRendering
+                                        renderType: Text.QtRendering
                                         font.family: Theme.font
                                         font.pixelSize: 12
                                         font.bold: true
@@ -739,7 +888,7 @@ Scope {
                                             x: 10
                                             y: Math.round((parent.height - height) / 2)
                                             text: "✓"
-                                            renderType: Text.NativeRendering
+                                            renderType: Text.QtRendering
                                             font.family: Theme.font
                                             font.pixelSize: 12
                                             font.bold: true
@@ -753,7 +902,7 @@ Scope {
                                             anchors.rightMargin: 12
                                             text: (mi.isSep || mi.isHeader) ? "" : mi.modelData.label
                                             elide: Text.ElideRight
-                                            renderType: Text.NativeRendering
+                                            renderType: Text.QtRendering
                                             font.family: Theme.font
                                             font.pixelSize: 14
                                             color: mi.isDanger ? root.menuDanger : (itemMouse.containsMouse ? root.menuHoverText : root.menuText)
@@ -833,7 +982,10 @@ Scope {
             margins.bottom: 0
             implicitHeight: 160
             color: "transparent"
-            exclusionMode: ExclusionMode.Ignore
+            // Always-visible mode reserves a strip at the bottom so windows stop above the dock;
+            // otherwise the dock floats over windows and only appears on hover.
+            exclusionMode: root.alwaysShow ? ExclusionMode.Normal : ExclusionMode.Ignore
+            exclusiveZone: root.alwaysShow ? root.dockHeight + root.dockMargin + root.reserveGap : 0
             WlrLayershell.layer: WlrLayer.Top
             WlrLayershell.namespace: "dock"
             // Ask Niri to blur only the visible dock capsule, not the full-width panel.
@@ -845,11 +997,9 @@ Scope {
             readonly property real fitScale: root.modelWidth > availableModelWidth ? availableModelWidth / root.modelWidth : 1
             readonly property int targetSlotSize: fitScale < 1 ? Math.max(18, Math.floor(root.slotSize * fitScale)) : root.slotSize
             property real slotSize: targetSlotSize
-            onTargetSlotSizeChanged: { fitResizing = true; fitResizeTimer.restart() }
             Behavior on slotSize { NumberAnimation { duration: root.layoutDuration; easing.type: Easing.OutCubic } }
             readonly property int targetGap: fitScale < 1 ? Math.max(1, Math.floor(root.gap * fitScale)) : root.gap
             property real gap: targetGap
-            onTargetGapChanged: { fitResizing = true; fitResizeTimer.restart() }
             Behavior on gap { NumberAnimation { duration: root.layoutDuration; easing.type: Easing.OutCubic } }
             readonly property real sepW: root.sepW * (slotSize / root.slotSize)
             readonly property real modelWidth: root.model.length * slotSize + (root.model.length - 1) * gap - root.sepCount * (slotSize - sepW)
@@ -864,12 +1014,6 @@ Scope {
             // Round a window coordinate to the physical pixel grid.
             function snapPx(v) { return Math.round(v * pxRatio) / pxRatio }
             readonly property real baseRowX: (width - modelWidth) / 2
-            property bool fitResizing: false
-            Timer {
-                id: fitResizeTimer
-                interval: root.layoutDuration
-                onTriggered: win.fitResizing = false
-            }
             readonly property bool dragLocal: root.dragActive && root.dragScreen === modelData.name
             // while dragging: the dragged icon leaves its slot (-step), and the dock opens a gap under the pointer (+step)
             readonly property real dragDeltaTarget: dragLocal ? ((root.dragTarget >= 0 ? step : 0) - (root.dragSrc >= 0 ? step : 0)) : 0
@@ -932,7 +1076,7 @@ Scope {
             readonly property bool workspaceEmpty: root.showOnEmptyWorkspace && root.emptyOutputs[modelData.name] === true
             readonly property bool menuHere: root.menuOpen && root.menuScreen === modelData.name
             readonly property bool dragHere: root.dragActive && root.dragScreen === modelData.name
-            readonly property bool shown: workspaceEmpty || hoverShown || menuHere || dragHere
+            readonly property bool shown: root.alwaysShow || workspaceEmpty || hoverShown || menuHere || dragHere
             readonly property bool anyHover: zoneArea.containsMouse || hover.hovered
 
             onAnyHoverChanged: {
@@ -947,7 +1091,8 @@ Scope {
                 x: dock.x - 30
                 width: dock.width + 60
                 anchors.bottom: parent.bottom
-                height: win.shown ? root.dockHeight + root.dockMargin + 36 : 6
+                // while always shown and not hovered, don't capture the 36px strip above the dock (it would block windows)
+                height: win.shown ? root.dockHeight + root.dockMargin + ((root.alwaysShow && !win.hoverShown) ? 0 : 36) : 6
                 MouseArea {
                     id: zoneArea
                     anchors.fill: parent
@@ -962,9 +1107,12 @@ Scope {
                 anchors.bottomMargin: win.shown ? root.dockMargin : -(height + 16)
                 Behavior on anchors.bottomMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
                 anchors.left: parent.left
-                // whole pixels only: a fractional edge makes the outline look blurry / uneven
-                anchors.leftMargin: Math.round(row.x - root.dockPadX + row.shiftL)
-                width: Math.round(row.x + row.width + root.dockPadX + row.shiftR) - Math.round(row.x - root.dockPadX + row.shiftL)
+                // Whole pixels at rest (a fractional edge looks blurry). While icons grow or shrink the exact value
+                // is used, so the edges glide with them instead of stepping a pixel at a time.
+                function edge(v) { return iconClock.running ? v : Math.round(v) }
+                readonly property real leftEdge: edge(row.x - root.dockPadX + row.shiftL)
+                anchors.leftMargin: leftEdge
+                width: edge(row.x + row.width + root.dockPadX + row.shiftR) - leftEdge
                 height: root.dockHeight
                 color: "transparent"
                 // Glass body + rim are drawn by ONE Shape from the same outline, so the pane and the rim can never
@@ -1066,14 +1214,16 @@ Scope {
                 height: win.slotSize + 26
                 x: baseX - dragDelta / 2
                 y: dock.y + root.dockHeight - root.dockPadBottom - height
-                // The row width is eased ONCE here, and the dock edges, the centring and every icon slot follow it
-                // with the same curve and duration. Before, the dock width jumped instantly while the centring and
-                // the slots animated at different speeds, so the icons jumped when an app opened or closed.
-                property real layoutW: win.modelWidth
-                Behavior on layoutW {
-                    enabled: !root.dragActive && !root.gapSnap && !win.fitResizing
-                    NumberAnimation { duration: root.layoutDuration; easing.type: Easing.OutCubic }
+                // room taken by the first n slots, each counted by how far it has grown
+                function spanOf(n) {
+                    let x = 0
+                    for (let i = 0; i < n && i < root.shown.length; i++) {
+                        const m = root.shown[i]
+                        x += ((m.sep ? win.sepW : win.slotSize) + win.gap) * root.presenceOf(m.key)
+                    }
+                    return x
                 }
+                readonly property real layoutW: spanOf(root.shown.length) - win.gap
                 readonly property real baseX: (win.width - layoutW) / 2
                 // the dock grows / shrinks while an icon is being dragged
                 property real dragDelta: win.dragDeltaTarget
@@ -1085,8 +1235,8 @@ Scope {
                 //  - there are no per-property Behaviors that restart on every mouse event (the old cause of
                 //    the jitter: each restart re-launched an OutCubic with a fresh velocity), and
                 //  - the icons and the dock edges can never go out of sync with each other.
-                property real pointerX: -10000      // last raw pointer x (row coordinates)
-                property real cursorX: -10000       // current pointer x, with no tracking lag
+                property real pointerX: -10000      // last raw pointer x (row coordinates), updated on every mouse event
+                property real cursorX: -10000       // pointerX as of the current frame, with no tracking lag
                 property real magnify: 0            // 0..1, fades the whole effect in and out
                 property real magnifyVel: 0
                 readonly property real magnifyOmega: 23
@@ -1096,8 +1246,10 @@ Scope {
                 HoverHandler {
                     id: hover
                     onPointChanged: {
+                        // Only remembered here. advance() applies it once per frame, so a fast mouse (500-1000
+                        // events a second) no longer re-evaluates every icon's bindings, the dock outline and
+                        // the blur region for each event. The frame still gets the newest position.
                         row.pointerX = point.position.x
-                        row.cursorX = row.pointerX
                         hoverDriver.running = true
                     }
                 }
@@ -1108,6 +1260,7 @@ Scope {
                 }
 
                 function advance(frameTime) {
+                    cursorX = pointerX
                     const dt = Math.min(frameTime, 0.05)
                     if (dt <= 0) return
 
@@ -1137,7 +1290,7 @@ Scope {
                 readonly property real shiftR: shiftFor(layoutW - win.slotSize / 2)
 
                 Repeater {
-                    model: ScriptModel { values: root.model; objectProp: "key" }
+                    model: ScriptModel { values: root.shown; objectProp: "key" }
                     Item {
                         id: slot
                         required property var modelData
@@ -1146,22 +1299,62 @@ Scope {
                         readonly property bool trash: modelData.trash === true
                         readonly property bool folder: modelData.folder === true
                         readonly property bool app: !sep && !trash && !folder
+                        readonly property bool leaving: modelData.gone === true
+                        readonly property real presence: root.presenceOf(modelData.key)
                         readonly property var entry: app ? root.entryFor(modelData.appId) : null
                         readonly property var windows: app ? ToplevelManager.toplevels.values.filter(t => t.appId && root.keyOf(t.appId) === modelData.key) : []
                         readonly property bool running: windows.length > 0
                         readonly property bool focused: windows.some(t => t.activated)
                         readonly property int badgeCount: app && root.showBadges ? root.notificationCount(modelData.key, entry ? entry.name : "") : 0
-                        readonly property int sepsBefore: {
-                            let n = 0
-                            for (let i = 0; i < index; i++)
-                                if (root.model[i] && root.model[i].sep === true) n++
-                            return n
-                        }
-                        readonly property real bx: index * (win.slotSize + win.gap) - sepsBefore * (win.slotSize - win.sepW)
+                        readonly property real bx: row.spanOf(index)
                         readonly property real cx: slotX + width / 2
-                        readonly property bool hovered: hover.hovered && !sep && row.pointerX >= bx && row.pointerX <= bx + width
+                        readonly property bool hovered: hover.hovered && !sep && row.cursorX >= bx && row.cursorX <= bx + width
                         property real bounceY: 0
                         property bool dragging: false
+                        // 0..1 while the button is held down; goes slightly negative during the release spring,
+                        // which is what makes the icon pop a little past its normal size. Moved by stepPress().
+                        property real pressDepth: 0
+                        property real pressVel: 0
+                        // pressHold keeps the icon down for a minimum time, so a very quick click still plays the
+                        // dip instead of being cut short the moment the button comes up
+                        readonly property bool pressHeld: (area.pressed || pressHold.running) && !dragging
+                        Timer { id: pressHold; interval: root.pressMinHold }
+                        onPressHeldChanged: pressDriver.running = true
+                        FrameAnimation {
+                            id: pressDriver
+                            onTriggered: slot.stepPress(pressDriver.frameTime)
+                        }
+                        // One frame of a damped spring, from its exact solution, so it looks the same at any
+                        // frame rate and a slow frame delays the motion instead of making it jump.
+                        function stepPress(frameTime) {
+                            const dt = Math.min(frameTime, 0.05)
+                            if (dt <= 0) return
+                            const target = pressHeld ? 1 : 0
+                            const w = pressHeld ? root.pressInOmega : root.pressOutOmega
+                            const z = Math.min(pressHeld ? root.pressInDamping : root.pressOutDamping, 0.999)
+                            const wd = w * Math.sqrt(1 - z * z)
+                            const e0 = pressDepth - target
+                            const b = (pressVel + z * w * e0) / wd
+                            const k = Math.exp(-z * w * dt)
+                            const c = Math.cos(wd * dt)
+                            const s = Math.sin(wd * dt)
+                            pressDepth = target + k * (e0 * c + b * s)
+                            pressVel = k * (pressVel * c - ((z * w * pressVel + w * w * e0) / wd) * s)
+                            if (Math.abs(pressDepth - target) < 0.002 && Math.abs(pressVel) < 0.02) {
+                                pressDepth = target
+                                pressVel = 0
+                                pressDriver.running = false
+                            }
+                        }
+                        readonly property real pressZoom: 1 - (1 - root.pressScale) * pressDepth
+                        // what the icon is actually drawn at: hover magnification times the press squish
+                        readonly property real visualZoom: zoom * pressZoom
+                        // 0 while the icon is dragged out / landing (the ghost stands in for it), otherwise 1
+                        property real iconShown: (dragging || root.landingKey === modelData.key) ? 0 : 1
+                        Behavior on iconShown {
+                            enabled: !root.landSnap
+                            NumberAnimation { duration: 90 }
+                        }
                         property bool suppressClick: false
                         property real pressX: 0
                         property real pressY: 0
@@ -1176,6 +1369,10 @@ Scope {
                         function startLaunch() {
                             launching = true
                             launchTimeout.restart()
+                        }
+                        // one quick hop to confirm the click (used when focusing / opening a window of a running app)
+                        function hopOnce() {
+                            if (root.clickHop && !launching) hop.restart()
                         }
                         // Focus the app if it is running, otherwise start it (used by drop-on-desktop).
                         function openApp() {
@@ -1201,15 +1398,10 @@ Scope {
                             NumberAnimation { duration: root.gapDuration; easing.type: Easing.OutCubic }
                         }
                         Component.onDestruction: if (dragging) root.cancelDrag()
+                        opacity: sep ? 1 : Math.min(1, presence * 2.5)
 
-                        // x is the sum of three separately eased parts. The gap shift is eased only once
-                        // (same curve and length as the dock body), so the slots can never lag behind the
-                        // dock edges and push the Trash out of the dock while an icon is dragged.
-                        property real slotX: bx
-                        Behavior on slotX {
-                            enabled: !root.dragActive && !root.gapSnap && !win.fitResizing
-                            NumberAnimation { duration: root.layoutDuration; easing.type: Easing.OutCubic }
-                        }
+                        // centred in the room it has so far, so a growing icon never touches its neighbours
+                        readonly property real slotX: bx - (1 - presence) * (width + win.gap) / 2
                         // Pointer position is direct; only magnification is smoothed once per frame by the driver.
                         readonly property real hoverShift: row.shiftFor(cx)
                         x: slotX + hoverShift + gapShift
@@ -1220,57 +1412,22 @@ Scope {
                         readonly property real dist: Math.abs(row.cursorX - cx)
                         readonly property real zoom: sep ? 1 : 1 + (win.maxZoom - 1) * row.magnify * Math.exp(-(dist * dist) / (2 * win.zoomSpread * win.zoomSpread))
 
-                        // divider: a light line plus a fainter dark line beside it, each exactly ONE PHYSICAL pixel
-                        // wide and snapped to the physical pixel grid.
-                        // The slot x moves by fractions of a pixel (hover magnification, layout easing, centring),
-                        // and a 1px line on a fractional position is smeared over two pixel columns that change
-                        // brightness from frame to frame: that was the shimmer. So the position is worked out in
-                        // WINDOW coordinates, rounded to physical pixels, and converted back to slot coordinates.
+                        // divider: a single flat line, exactly ONE PHYSICAL pixel wide and snapped to the physical
+                        // pixel grid (position worked out in window coordinates, rounded, converted back to slot
+                        // coordinates) so it never shimmers when the slot moves by fractions of a pixel.
                         // (row sits at the window origin, so window x = row.x + slot.x + line x.)
-                        Loader {
+                        Rectangle {
                             id: sepLine
-                            active: slot.sep
+                            visible: slot.sep
+                            antialiasing: false
                             readonly property real px: 1 / win.pxRatio
-                            width: 2 * px
+                            color: root.separatorColor
+                            width: px
                             height: win.snapPx(root.dockHeight * root.separatorHeightFrac)
                             x: win.snapPx(row.x + slot.x + (slot.width - width) / 2) - row.x - slot.x
                             y: win.snapPx(row.y + slot.y + (slot.height - height) / 2
                                           + (root.dockPadBottom - root.dockPadTop) / 2) - row.y - slot.y
-                            // fade in instead of popping in at full strength
-                            NumberAnimation on opacity {
-                                from: 0; to: 1
-                                duration: root.separatorFadeMs
-                                easing.type: Easing.OutQuad
-                            }
-                            sourceComponent: Item {
-                                // dark companion, left of the light line
-                                Rectangle {
-                                    visible: root.separatorShade.a > 0
-                                    antialiasing: false
-                                    x: 0
-                                    width: sepLine.px
-                                    height: parent.height
-                                    gradient: Gradient {
-                                        GradientStop { position: 0.0; color: root.separatorShadeFade }
-                                        GradientStop { position: 0.12; color: root.separatorShade }
-                                        GradientStop { position: 0.88; color: root.separatorShade }
-                                        GradientStop { position: 1.0; color: root.separatorShadeFade }
-                                    }
-                                }
-                                // light core, right of the dark line
-                                Rectangle {
-                                    antialiasing: false
-                                    x: sepLine.px
-                                    width: sepLine.px
-                                    height: parent.height
-                                    gradient: Gradient {
-                                        GradientStop { position: 0.0; color: root.separatorColorFade }
-                                        GradientStop { position: 0.12; color: root.separatorColor }
-                                        GradientStop { position: 0.88; color: root.separatorColor }
-                                        GradientStop { position: 1.0; color: root.separatorColorFade }
-                                    }
-                                }
-                            }
+                            opacity: slot.presence
                         }
                         IconImage {
                             visible: !slot.sep
@@ -1281,26 +1438,30 @@ Scope {
                             height: win.slotSize
                             source: slot.trash ? root.trashIconSource() : (slot.folder ? root.folderIconSource(slot.modelData.path) : root.iconFor(slot.modelData.appId, slot.entry))
                             transformOrigin: Item.Bottom
-                            scale: slot.zoom
-                            opacity: ((slot.dragging || root.landingKey === slot.modelData.key) ? 0 : (area.pressed ? 0.65 : 1))
-                            Behavior on opacity {
-                                enabled: !root.landSnap
-                                NumberAnimation { duration: 90 }
+                            scale: slot.visualZoom
+                            // grows from its own centre as the app opens; solid for most of the way, like macOS
+                            transform: Scale {
+                                origin.x: win.slotSize / 2
+                                origin.y: win.slotSize / 2
+                                xScale: slot.presence
+                                yScale: slot.presence
                             }
+                            opacity: slot.iconShown * (1 - root.pressDim * Math.max(0, slot.pressDepth))
                         }
                         // Notification badge (see Badge.qml): flat red circle with a dock-coloured ring and a white number.
                         // Created only while the app has notifications, sized by the icon zoom (no layers or effects),
                         // so it costs nothing on idle icons and stays sharp while the icon magnifies.
                         Loader {
                             id: badgeLoader
+                            opacity: slot.presence
                             active: slot.badgeCount > 0
-                            x: win.slotSize * (0.5 + (0.5 - root.badgeInsetX) * slot.zoom) - width / 2
-                            y: win.slotSize - slot.bounceY - (1 - root.badgeInsetY) * win.slotSize * slot.zoom - height / 2
+                            x: win.slotSize * (0.5 + (0.5 - root.badgeInsetX) * slot.visualZoom) - width / 2
+                            y: win.slotSize - slot.bounceY - (1 - root.badgeInsetY) * win.slotSize * slot.visualZoom - height / 2
                             z: 2
                             sourceComponent: Badge {
                                 count: slot.badgeCount
                                 style: root.badgeStyle
-                                zoom: slot.zoom
+                                zoom: slot.visualZoom
                                 slotSize: win.slotSize
                                 sizeFraction: root.badgeSize
                                 ringColor: root.badgeRingColor
@@ -1309,6 +1470,7 @@ Scope {
                         }
                         Rectangle {
                             visible: slot.running && slot.app
+                            opacity: slot.presence
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.top: parent.bottom
                             anchors.topMargin: root.dotGap
@@ -1316,7 +1478,7 @@ Scope {
                             height: root.dotSize
                             radius: width / 2
                             color: slot.focused ? root.dotColorFocused : root.dotColorIdle
-                            Behavior on color { ColorAnimation { duration: 150 } }
+                            Behavior on color { ColorAnimation { duration: 200; easing.type: Easing.OutCubic } }
                         }
                         SequentialAnimation {
                             id: bounce
@@ -1328,15 +1490,21 @@ Scope {
                             onRunningChanged: if (!running) settle.restart()
                         }
                         NumberAnimation { id: settle; target: slot; property: "bounceY"; to: 0; duration: 140; easing.type: Easing.InQuad }
+                        SequentialAnimation {
+                            id: hop
+                            NumberAnimation { target: slot; property: "bounceY"; to: Math.round(win.slotSize * root.clickHopHeight); duration: 160; easing.type: Easing.OutCubic }
+                            NumberAnimation { target: slot; property: "bounceY"; to: 0; duration: 300; easing.type: Easing.OutBounce }
+                        }
                         MouseArea {
                             id: area
                             anchors.fill: parent
                             anchors.topMargin: -(row.height - win.slotSize)
-                            enabled: !slot.sep
+                            enabled: !slot.sep && !slot.leaving
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
                             onPressed: mouse => {
+                                pressHold.restart()
                                 slot.suppressClick = false
                                 slot.pressX = mouse.x
                                 slot.pressY = mouse.y
@@ -1407,9 +1575,11 @@ Scope {
                                     root.clearBadge(slot.modelData.key, slot.entry ? slot.entry.name : "")
                                 if (mouse.button === Qt.MiddleButton || !slot.running) {
                                     if (!slot.running) slot.startLaunch()
+                                    else slot.hopOnce()
                                     root.launchApp(slot.modelData.appId)
                                     return
                                 }
+                                slot.hopOnce()
                                 const next = slot.windows.find(t => !t.activated) ?? slot.windows[0]
                                 if (next) next.activate()
                             }

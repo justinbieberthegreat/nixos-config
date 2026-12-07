@@ -9,8 +9,8 @@ Page {
     required property var host
     signal navigate(string name)
 
-    wantW: 440
-    wantH: col.implicitHeight + 40
+    wantW: 430
+    wantH: col.implicitHeight + 38
 
 
     // ───────────── Wi-Fi and Bluetooth ─────────────
@@ -52,7 +52,7 @@ Page {
                                       : host.timerFinished ? "Time’s up"
                                       : host.timerRemaining > 0 ? formatDuration(host.timerRemaining)
                                       : ""
-    readonly property string timerStatus: timerText === "" ? "Not running"
+    readonly property string timerStatus: timerText === "" ? ""
                                         : (swPaused || cdPaused) ? "Paused " + timerText
                                         : timerText
     // Only the start of the note is looked at, so a long note costs nothing here.
@@ -114,10 +114,24 @@ Page {
         } catch (e) {}
     }
 
+    // Icon-font glyph shown in a notification's avatar instead of the first letter.
+    // Matched on the app name (case-insensitive, substring), so "Telegram Desktop" and
+    // "org.telegram.desktop" both hit "telegram". An app that isn't listed keeps its letter.
+    // To cover another app, add a row: [name fragment, glyph].
+    readonly property var appGlyphs: [
+        ["telegram", "\uf2c6"]     // Font Awesome "telegram"
+    ]
+    function appGlyph(name) {
+        const s = (name || "").toLowerCase()
+        for (let i = 0; i < appGlyphs.length; i++)
+            if (s.indexOf(appGlyphs[i][0]) !== -1) return appGlyphs[i][1]
+        return ""
+    }
+
     // ───────────── building blocks ─────────────
 
     // The one background every tile, bar and row is built on, so rest / hover / pressed
-    // look the same everywhere and only one colour animation is declared per surface.
+    // look the same everywhere. Hover changes are instant: one repaint, no fade.
     // `rest: 0` gives a row that only shows a fill on hover.
     component HoverSurface: Rectangle {
         property bool hovered: false
@@ -126,7 +140,6 @@ Page {
 
         antialiasing: true
         color: Qt.rgba(1, 1, 1, rest + (pressed ? 0.15 : hovered ? 0.08 : 0))
-        Behavior on color { ColorAnimation { duration: 120 } }
     }
 
     // Pill tile: round icon on the left, title and status beside it.
@@ -141,7 +154,7 @@ Page {
         property color onColor: "#7ee0a4"
         signal clicked()
 
-        readonly property color iconColor: powered ? "#0d1511" : Qt.alpha(Theme.fg, 0.85)
+        readonly property color iconColor: powered ? p.onColor : Qt.alpha(Theme.fg, 0.85)
 
         implicitHeight: 56
 
@@ -165,9 +178,9 @@ Page {
                 Layout.alignment: Qt.AlignVCenter
                 radius: 22
                 antialiasing: true
-                color: p.powered ? (pma.containsMouse ? Qt.lighter(p.onColor, 1.1) : p.onColor)
+                // powered: soft tint of the accent colour behind an accent-coloured glyph
+                color: p.powered ? Qt.alpha(p.onColor, pma.containsMouse ? 0.26 : 0.16)
                                  : Qt.rgba(1, 1, 1, pma.containsMouse ? 0.16 : 0.09)
-                Behavior on color { ColorAnimation { duration: 120 } }
 
                 Text {
                     anchors.centerIn: parent
@@ -193,7 +206,8 @@ Page {
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: p.status
+		    text: p.status
+		    visible: p.status !== ""
                     color: Theme.dim
                     font.pixelSize: 11
                     maximumLineCount: 1
@@ -277,20 +291,13 @@ Page {
                     font.weight: Font.Medium
                     Behavior on color { ColorAnimation { duration: 250 } }
                 }
-                Text {
-                    Layout.alignment: Qt.AlignVCenter
-                    text: ""
-                    font.family: Theme.iconFont
-                    font.pixelSize: 12
-                    color: uma.containsMouse ? Theme.fg : Theme.dim
-                    Behavior on color { ColorAnimation { duration: 120 } }
-                }
+
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 6
-                radius: 3
+                Layout.preferredHeight: 5
+                radius: 2
                 color: Qt.rgba(0, 0, 0, 0.30)
                 antialiasing: true
 
@@ -310,75 +317,6 @@ Page {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: ub.clicked()
-        }
-    }
-
-    // Copy of Battery.qml: thin outline, small nub, inset level.
-    // White on battery, green while charging (with a bolt), red at 20% or below. No animation.
-    // The bolt is a glyph from the icon font rather than a drawn shape, so the page needs
-    // no Shapes module or curve-renderer shaders.
-    component BatteryIcon: Item {
-        id: bat
-        property real unit: 0.983       // overall size multiplier (was 0.9; +1px in height)
-
-        readonly property int pct: Bat.pct
-        readonly property bool charging: Bat.charging
-
-        property color normalColor: Theme.fg
-        property color chargingColor: Theme.battery
-        property color lowColor: "#ff453a"
-        readonly property int lowThreshold: 20
-        readonly property bool low: !charging && pct <= lowThreshold
-        readonly property color tint: charging ? chargingColor : (low ? lowColor : normalColor)
-        readonly property color outlineColor: Qt.alpha(Theme.fg, 0.4)
-
-        visible: Bat.present
-        implicitWidth: 25 * unit
-        implicitHeight: 12 * unit
-
-        Rectangle {
-            width: 22.5 * bat.unit
-            height: 12 * bat.unit
-            radius: 3.4 * bat.unit
-            color: "transparent"
-            border.width: 1
-            border.color: bat.outlineColor
-            antialiasing: true
-
-            // battery level, inset from the outline
-            Rectangle {
-                x: 2 * bat.unit
-                y: 2 * bat.unit
-                height: parent.height - 4 * bat.unit
-                width: Math.max(3 * bat.unit, (parent.width - 4 * bat.unit) * Math.min(1, bat.pct / 100))
-                radius: 1.7 * bat.unit
-                color: bat.tint
-                antialiasing: true
-            }
-
-            // charging bolt, centred, with a thin dark outline so it reads over both the
-            // level and the empty part
-            Text {
-                anchors.centerIn: parent
-                visible: bat.charging
-                text: ""
-                font.family: Theme.iconFont
-                font.pixelSize: Math.round(9 * bat.unit)
-                color: Theme.fg
-                style: Text.Outline
-                styleColor: Theme.bg
-            }
-        }
-
-        // nub
-        Rectangle {
-            x: 23.3 * bat.unit
-            y: 3.8 * bat.unit
-            width: 1.7 * bat.unit
-            height: 4.4 * bat.unit
-            radius: 0.85 * bat.unit
-            color: bat.outlineColor
-            antialiasing: true
         }
     }
 
@@ -406,7 +344,6 @@ Page {
             font.family: Theme.iconFont
             font.pixelSize: ic.size
             color: ima.containsMouse ? Theme.fg : ic.tint
-            Behavior on color { ColorAnimation { duration: 120 } }
         }
         MouseArea {
             id: ima
@@ -417,111 +354,164 @@ Page {
         }
     }
 
-    // One notification: initial-letter avatar, title, one line of body and a × on hover.
-    // The whole row is the click target: a single click anywhere on it dismisses it.
-    // (One MouseArea for the row; the × is only a visual cue that lights up near the right.)
+    // One notification: avatar (the app's icon, else its first letter), title and body.
+    // Click the row to expand it (full title and body, wrapped, plus the app name); click
+    // it again while expanded to dismiss it. The × that shows on hover dismisses it at once.
     component NotifRow: Item {
         id: nr
         property string app
         property string title
         property string body
+        property string glyph               // icon-font glyph for the app; "" = use the letter
+        property bool expanded: false
         signal dismissed()
+        signal expandFinished()
 
-        readonly property bool overClose: nma.containsMouse && nma.mouseX > nr.width - 44
+        readonly property int pad: 9
+        readonly property int minH: 52
+        readonly property bool rowHovered: nma.containsMouse || cma.containsMouse
 
-        implicitHeight: 52
+        implicitHeight: Math.max(minH, textCol.implicitHeight + 2 * pad)
+        clip: grow.running                  // only needed while the row grows / shrinks
+
+        Behavior on implicitHeight {
+            NumberAnimation {
+                id: grow
+                duration: 160
+                easing.type: Easing.OutCubic
+                onRunningChanged: if (!running && nr.expanded) nr.expandFinished()
+            }
+        }
+
+        // Rows are recycled (reuseItems), so a recycled row has to come back collapsed.
+        ListView.onPooled: nr.expanded = false
+        ListView.onReused: nr.expanded = false
 
         HoverSurface {
             anchors.fill: parent
             radius: 12
-            rest: 0
-            hovered: nma.containsMouse
+            rest: nr.expanded ? 0.04 : 0
+            hovered: nr.rowHovered
             pressed: nma.pressed
         }
 
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 9
-            anchors.rightMargin: 10
-            spacing: 10
+        // avatar
+        Rectangle {
+            x: nr.pad
+            y: nr.pad
+            width: 34
+            height: 34
+            radius: 17
+            antialiasing: true
+            color: Qt.rgba(1, 1, 1, 0.08)
 
-            Rectangle {
-                Layout.preferredWidth: 34
-                Layout.preferredHeight: 34
-                Layout.alignment: Qt.AlignVCenter
-                radius: 17
-                antialiasing: true
-                color: Qt.rgba(1, 1, 1, 0.08)
-
-                Label {
-                    anchors.centerIn: parent
-                    visible: nr.app !== ""
-                    text: nr.app.charAt(0).toUpperCase()
-                    color: Theme.fg
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    anchors.centerIn: parent
-                    visible: nr.app === ""
-                    text: ""
-                    font.family: Theme.iconFont
-                    font.pixelSize: 14
-                    color: Theme.dim
-                }
+            // the app's icon
+            Text {
+                anchors.centerIn: parent
+                visible: nr.glyph !== ""
+                text: nr.glyph
+                font.family: Theme.iconFont
+                font.pixelSize: 17
+                color: Theme.fg
             }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
-                spacing: 1
-                Label {
-                    Layout.fillWidth: true
-                    text: nr.title
-                    color: Theme.fg
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    maximumLineCount: 1
-                    elide: Text.ElideRight
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: nr.body !== ""
-                    text: nr.body
-                    color: Theme.dim
-                    font.pixelSize: 11
-                    maximumLineCount: 1
-                    elide: Text.ElideRight
-                }
+            // no icon known for this app: its first letter
+            Label {
+                anchors.centerIn: parent
+                visible: nr.glyph === "" && nr.app !== ""
+                text: nr.app.charAt(0).toUpperCase()
+                color: Theme.fg
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
             }
-
-            // × (visual cue only)
-            Rectangle {
-                Layout.preferredWidth: 22
-                Layout.preferredHeight: 22
-                Layout.alignment: Qt.AlignVCenter
-                radius: 11
-                antialiasing: true
-                opacity: nma.containsMouse ? 1 : 0
-                color: Qt.rgba(1, 1, 1, nr.overClose ? 0.20 : 0.09)
-                Behavior on opacity { NumberAnimation { duration: 100 } }
-                Behavior on color { ColorAnimation { duration: 100 } }
-                Text {
-                    anchors.centerIn: parent
-                    text: ""
-                    font.family: Theme.iconFont
-                    font.pixelSize: 10
-                    color: Theme.fg
-                }
+            // no app name either: a bell
+            Text {
+                anchors.centerIn: parent
+                visible: nr.glyph === "" && nr.app === ""
+                text: "\uf0f3"
+                font.family: Theme.iconFont
+                font.pixelSize: 14
+                color: Theme.dim
             }
         }
 
+        // text. Centred in the row while collapsed, pinned to the top once it grows.
+        Column {
+            id: textCol
+            x: nr.pad + 34 + 10
+            y: Math.max(nr.pad, Math.round((nr.minH - implicitHeight) / 2))
+            width: nr.width - x - 42        // leaves room for the ×
+            spacing: 1
+
+            // app name, only when expanded
+            Label {
+                width: textCol.width
+                visible: nr.expanded && nr.app !== ""
+                text: nr.app
+                color: Theme.dim
+                font.pixelSize: 11
+                maximumLineCount: 1
+                elide: Text.ElideRight
+            }
+            Label {
+                width: textCol.width
+                text: nr.title
+                color: Theme.fg
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+                wrapMode: nr.expanded ? Text.Wrap : Text.NoWrap
+                maximumLineCount: nr.expanded ? 100 : 1
+                elide: nr.expanded ? Text.ElideNone : Text.ElideRight
+            }
+            Label {
+                width: textCol.width
+                visible: nr.body !== ""
+                text: nr.body
+                color: Theme.dim
+                font.pixelSize: 13
+                wrapMode: nr.expanded ? Text.Wrap : Text.NoWrap
+                maximumLineCount: nr.expanded ? 100 : 1
+                elide: nr.expanded ? Text.ElideNone : Text.ElideRight
+            }
+        }
+
+        // click anywhere on the row: first click expands, a click while expanded dismisses
         MouseArea {
             id: nma
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: nr.dismissed()
+            onClicked: {
+                if (nr.expanded) nr.dismissed()
+                else nr.expanded = true
+            }
+        }
+
+        // × : the dedicated dismiss button (sits above the row's MouseArea)
+        Rectangle {
+            x: nr.width - width - 10
+            y: nr.pad + 6
+            width: 22
+            height: 22
+            radius: 11
+            antialiasing: true
+            opacity: nr.rowHovered ? 1 : 0
+            color: Qt.rgba(1, 1, 1, cma.containsMouse ? 0.20 : 0.09)
+
+            Text {
+                anchors.centerIn: parent
+                text: "\uf00d"
+                font.family: Theme.iconFont
+                font.pixelSize: 10
+                color: Theme.fg
+            }
+            MouseArea {
+                id: cma
+                anchors.fill: parent
+                anchors.margins: -4         // a slightly roomier click target than the circle
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: nr.dismissed()
+            }
         }
     }
 
@@ -529,33 +519,34 @@ Page {
     ColumnLayout {
         id: col
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 20
+        y: 18
         width: root.wantW - 40
         spacing: 8
 
-        // ── header: time and weather on the left; battery and power on the right ──
+        // ── header: time and weather on the left; power on the right ──
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 32      // fixed, so the panel height never depends on font metrics
-            Layout.leftMargin: 4
-            Layout.bottomMargin: 6
+            Layout.preferredHeight: 44      // fixed, so the panel height never depends on font metrics
+            Layout.leftMargin: 6
+            Layout.bottomMargin: 4
             spacing: 8
 
+            // time (opens the calendar)
             Item {
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: timeLabel.implicitWidth
-                implicitHeight: timeLabel.implicitHeight
+                implicitHeight: 34
 
                 Label {
                     id: timeLabel
+                    anchors.verticalCenter: parent.verticalCenter
                     text: Qt.formatDateTime(root.host.now, "HH:mm")
                     font.family: "SF Pro Display"
-                    font.pixelSize: 24
-                    font.weight: Font.DemiBold
+                    font.pixelSize: 30
+                    font.weight: Font.Medium
                     font.letterSpacing: -0.5
                     color: Theme.fg
                     opacity: tma.containsMouse ? 0.75 : 1
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
                 }
                 MouseArea {
                     id: tma
@@ -567,41 +558,36 @@ Page {
                 }
             }
 
-            // weather
+            // weather, beside the clock (opens the weather page)
             Item {
                 Layout.alignment: Qt.AlignVCenter
-                implicitWidth: wxRow.implicitWidth + 20
-                implicitHeight: 32
+                Layout.leftMargin: 4
+                implicitWidth: wxRow.implicitWidth
+                implicitHeight: 24
 
-                HoverSurface {
-                    anchors.fill: parent
-                    radius: 16
-                    rest: 0
-                    hovered: wxma.containsMouse
-                    pressed: wxma.pressed
-                }
                 RowLayout {
                     id: wxRow
-                    anchors.centerIn: parent
+                    anchors.verticalCenter: parent.verticalCenter
                     spacing: 6
                     Label {
                         visible: Weather.ready
                         text: Weather.ready ? Weather.glyph(Weather.cur.code, Weather.night) : ""
                         font.family: Theme.iconFont
-                        font.pixelSize: 15
-                        color: Theme.fg
+                        font.pixelSize: 16
+                        color: wxma.containsMouse ? Theme.fg : Theme.dim
                     }
                     Label {
                         text: Weather.ready ? String(Weather.cur.temp) + "°"
                             : Weather.failed ? "Offline" : "Loading…"
-                        font.pixelSize: 14
+                        font.pixelSize: 15
                         font.weight: Font.Medium
-                        color: Weather.ready ? Theme.fg : Theme.dim
+                        color: wxma.containsMouse ? Theme.fg : Theme.dim
                     }
                 }
                 MouseArea {
                     id: wxma
                     anchors.fill: parent
+                    anchors.margins: -3
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.navigate("weather")
@@ -610,25 +596,42 @@ Page {
 
             Item { Layout.fillWidth: true }
 
-            // battery: percentage and the icon from Battery.qml
-            RowLayout {
-                visible: Bat.present
+            Item {
+                id: powerBtn
                 Layout.alignment: Qt.AlignVCenter
-                Layout.rightMargin: 2
-                spacing: 6
-                Label {
-                    text: String(Bat.pct) + "%"
-                    color: Theme.fg
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-                BatteryIcon { Layout.alignment: Qt.AlignVCenter }
-            }
+                implicitWidth: 32
+                implicitHeight: 32
 
-            HomeIcon {
-                Layout.alignment: Qt.AlignVCenter
-                glyph: ""
-                onClicked: root.navigate("power")
+                readonly property bool hovered: pwma.containsMouse
+                readonly property bool pressed: pwma.pressed
+
+                // Neutral filled circle: lifts on hover, dips slightly when pressed.
+                scale: pressed ? 0.95 : 1
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    antialiasing: true
+                    color: Qt.rgba(1, 1, 1, powerBtn.pressed ? 0.25 : powerBtn.hovered ? 0.18 : 0.105)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, powerBtn.hovered ? 0.27 : 0.15)
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "\uf011"      // power glyph (same one as before)
+                    font.family: Theme.iconFont
+                    font.pixelSize: 14
+                    color: powerBtn.hovered ? Theme.fg : Qt.alpha(Theme.fg, 0.88)
+                }
+
+                MouseArea {
+                    id: pwma
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.navigate("power")
+                }
             }
         }
 
@@ -671,7 +674,7 @@ Page {
                 Layout.preferredWidth: 1
                 glyph: ""
                 title: "Notes"
-                status: root.hasNote ? root.notePreview : "No notes"
+                status: root.hasNote ? root.notePreview : ""
                 onClicked: root.navigate("notes")
             }
         }
@@ -679,7 +682,7 @@ Page {
         // ── usage bars ──
         UsageBar {
             Layout.fillWidth: true
-            label: "Memory"
+            label: "RAM"
             note: root.memAmountText
             ready: SysInfo.memTotal > 0
             frac: root.memFrac
@@ -688,7 +691,7 @@ Page {
         }
         UsageBar {
             Layout.fillWidth: true
-            label: "Processor"
+            label: "CPU"
             note: root.cpuTemp
             ready: SysInfo.cpuReady
             frac: root.cpuFrac
@@ -725,13 +728,13 @@ Page {
                 Label {
                     text: "Notifications"
                     color: Theme.fg
-                    font.pixelSize: 13
+                    font.pixelSize: 14
                     font.weight: Font.DemiBold
                 }
                 Label {
                     text: String(nList.count)
                     color: Theme.dim
-                    font.pixelSize: 11
+                    font.pixelSize: 12
                 }
                 Item { Layout.fillWidth: true }
                 Item {
@@ -784,7 +787,10 @@ Page {
                     app: n.appName || n.app || ""
                     title: n.summary || n.title || n.appName || ""
                     body: n.body || ""
+                    glyph: root.appGlyph(app)
                     onDismissed: root.dismissNotif(n, index)
+                    // once a row has finished growing, scroll so all of it is in view
+                    onExpandFinished: ListView.view.positionViewAtIndex(index, ListView.Contain)
                 }
             }
 

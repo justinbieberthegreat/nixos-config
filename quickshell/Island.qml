@@ -28,7 +28,7 @@ PanelWindow {
     readonly property real topGap: 8.5        // screen edge → island
     readonly property real idleH: 32          // height of the resting capsule (a touch taller = rounder look)
     readonly property real idleW: 58          // width of the resting capsule (empty pill)
-    readonly property real idlePadX: 15       // clock at rest: space between the digits and the capsule edge, per side
+    readonly property real idlePadX: 12       // clock at rest: space between the digits and the capsule edge, per side (same as LeftPill's padX)
     readonly property bool idleClock: true    // true = show the time at rest (pill widens to fit it); false = empty 58x31 pill
     readonly property bool cutoutLook: true   // true = flat pure black, no rim / shadow at rest, like a real cutout
     readonly property real openR: 32          // corner radius of the opened island (Apple's measured value)
@@ -37,8 +37,15 @@ PanelWindow {
     readonly property bool shadowOn: true   // soft drop shadow under the island (needs Qt 6.5+)
     readonly property real ringSize: 16     // diameter of the timer/stopwatch progress ring
     readonly property bool ringSmooth: true // glide between seconds (false = tick once per second, fewer redraws)
-    // Grow with a lively bounce, settle back with a tighter spring.
-    readonly property real springDamping: mode === "expanded" ? 0.38 : mode === "notif" ? 0.42 : 0.52
+    readonly property string fontFamily: "Inter"   // the text Island.qml draws itself (the pages set their own)
+    // Volume / brightness capsule (the OSD).
+    readonly property real osdW: 200          // width of the capsule while it shows
+    readonly property int osdHoldMs: 1400     // how long it stays after the last key press
+    readonly property int osdFillMs: 50       // fill smoothing per key press; 0 = jump straight to the new level
+    // Grow with a lively bounce, settle back with a tighter spring. The OSD gets a much stiffer
+    // spring than the pages so it is open within ~100 ms of the key press (4 / 0.52 needs ~280 ms).
+    readonly property real springStiffness: mode === "osd" ? 10 : 4
+    readonly property real springDamping: mode === "expanded" ? 0.38 : mode === "notif" ? 0.42 : mode === "osd" ? 0.5 : 0.52
 
     // Reserve the gap plus the resting capsule.
     exclusiveZone: Math.round(topGap + idleH)
@@ -145,7 +152,7 @@ PanelWindow {
     // panel uses the page's own size.
     readonly property real targetW: mode === "idle" ? idle.wantW
         : mode === "notif" ? Math.max(notifW, idle.wantW)
-        : mode === "osd" ? 200
+        : mode === "osd" ? win.osdW
         : pageItem.wantW
     readonly property real targetH: mode === "idle" || mode === "osd" ? idleH
         : mode === "notif" ? notifLayer.wantH
@@ -158,19 +165,25 @@ PanelWindow {
     readonly property var sink: Pipewire.defaultAudioSink
     readonly property real vol: sink && sink.audio ? sink.audio.volume : 0
     readonly property bool muted: sink && sink.audio ? sink.audio.muted : false
+    // What the OSD shows: volume or brightness, 0..1 (volume can go past 1 when over-amplified).
+    readonly property real osdLevel: osdKind === "brightness" ? Brightness.value : vol
+    readonly property real osdFrac: Math.max(0, Math.min(1, osdLevel))
+    readonly property bool osdMuted: osdKind === "volume" && muted
     readonly property string volGlyph: (muted || vol <= 0) ? "" : vol > 0.5 ? "" : ""
 
+    // Checked every second, but `now` only changes when the minute does, so the clock
+    // repaints once a minute.
     property date now: new Date()
-Timer {
-    interval: 1000
-    repeat: true
-    running: true
-    onTriggered: {
-        const d = new Date()
-        if (Math.floor(d.getTime() / 60000) !== Math.floor(win.now.getTime() / 60000))
-            win.now = d
+    Timer {
+        interval: 1000
+        repeat: true
+        running: true
+        onTriggered: {
+            const d = new Date()
+            if (Math.floor(d.getTime() / 60000) !== Math.floor(win.now.getTime() / 60000))
+                win.now = d
+        }
     }
-}
 
     // live system stats only while the island is open
     readonly property bool sysWanted: mode === "expanded"
@@ -201,7 +214,6 @@ Timer {
         osdOn = true
         osdTimer.restart()
     }
-
 
     Timer {
         id: countdownTimer
@@ -253,7 +265,7 @@ Timer {
         function onValueChanged() { if (!win.hovered) win.pokeOsd("brightness") }
     }
 
-    Timer { id: osdTimer; interval: 1400; onTriggered: win.osdOn = false }
+    Timer { id: osdTimer; interval: win.osdHoldMs; onTriggered: win.osdOn = false }
     Timer { running: true; interval: 2000; onTriggered: win.osdArmed = true }   // ignore startup volume / workspace events
     // Short intent delay so the island doesn't flicker open when the mouse just passes over.
     // While a notification is showing the delay is longer, so a quick click can dismiss it.
@@ -262,6 +274,7 @@ Timer {
     Timer { id: collapseT; interval: 120; onTriggered: { win.hovered = false; resetT.restart() } }
     // after closing, the next open starts on the home page again
     Timer { id: resetT; interval: 450; onTriggered: if (!win.hovered) win.page = "home" }
+
     // ───────────── drop shadow ─────────────
     // A blurred black twin of the island, drawn underneath. It is a sibling (not a child)
     // because the island clips its contents. Deeper when open, barely there when idle.
@@ -274,7 +287,7 @@ Timer {
         color: "black"
         visible: win.shadowOn && opacity > 0.01
         opacity: win.mode === "expanded" ? 0.5
-               : win.mode === "idle" ? (win.cutoutLook ? 0 : 0.22)
+               : win.mode === "idle" || win.mode === "osd" ? (win.cutoutLook ? 0 : 0.22)
                : 0.36
         Behavior on opacity { NumberAnimation { duration: 240 } }
         layer.enabled: win.shadowOn
@@ -298,9 +311,10 @@ Timer {
         // Dynamic-Island motion: real springs, so an interrupted animation (hover in and
         // out quickly) keeps its velocity instead of restarting. Tune the feel with
         // `spring` (stiffness, higher = snappier) and `damping` (higher = less bounce);
-        // damping follows `springDamping` so growing bounces more than settling back.
-        Behavior on width  { SpringAnimation { spring: 4; damping: win.springDamping; epsilon: 0.3 } }
-        Behavior on height { SpringAnimation { spring: 4; damping: win.springDamping; epsilon: 0.3 } }
+        // both follow `springStiffness` / `springDamping` (top of the file): the OSD is stiff and quick,
+        // and growing bounces more than settling back.
+        Behavior on width  { SpringAnimation { spring: win.springStiffness; damping: win.springDamping; epsilon: 0.3 } }
+        Behavior on height { SpringAnimation { spring: win.springStiffness; damping: win.springDamping; epsilon: 0.3 } }
 
         Rectangle {
             id: bg
@@ -317,18 +331,6 @@ Timer {
             onHoveredChanged: win.pointerOverIsland(hovered)
         }
 
-        // scroll over the idle capsule to change workspace
-        WheelHandler {
-            property double last: 0
-            enabled: win.mode === "idle"
-            onWheel: e => {
-                const now = Date.now()
-                if (now - last < 160) return
-                last = now
-                Niri.scrollWorkspace(e.angleDelta.y > 0)
-            }
-        }
-
         // ── idle ──
         // Quiet by default: an empty pill, exactly the camera cutout. The ring + time
         // appear only while a countdown or stopwatch is running (or if idleClock is on).
@@ -340,7 +342,7 @@ Timer {
             Behavior on opacity {
                 SequentialAnimation {
                     PauseAnimation { duration: win.mode === "idle" ? 90 : 0 }
-                    NumberAnimation { duration: 140 }
+                    NumberAnimation { duration: win.mode === "osd" ? 40 : 140 }
                 }
             }
 
@@ -352,9 +354,19 @@ Timer {
                 ? Math.max(win.idleW, 2 * Math.round((idleRow.implicitWidth + 2 * win.idlePadX) / 2))
                 : win.idleW
 
+            // Inter's digits are proportional ("1" is narrower than "0"), so a clock sized to
+            // its text would nudge the whole capsule by a pixel or two on every minute change.
+            // The time sits in a slot as wide as "00:00" instead.
+            TextMetrics {
+                id: clockMetrics
+                font: timeText.font
+                text: "00:00"
+            }
+
             RowLayout {
                 id: idleRow
                 anchors.centerIn: parent
+                layoutDirection: Qt.RightToLeft   // ring on the right of the time
                 spacing: 8
                 opacity: idle.hasContent ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 140 } }
@@ -441,7 +453,10 @@ Timer {
                 Label {
                     id: timeText
                     Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Math.ceil(clockMetrics.advanceWidth)
+                    horizontalAlignment: Text.AlignHCenter
                     text: Qt.formatDateTime(win.now, "HH:mm")
+                    font.family: win.fontFamily
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
                     color: Theme.time
@@ -450,39 +465,61 @@ Timer {
         }
 
         // ── volume / brightness OSD ──
+        // The capsule itself is the slider: a soft fill grows from the left edge, the glyph sits
+        // at the left and the value at the right. Nothing here waits on an animation before it
+        // shows the new level: the content is there from the first frame of the grow, and the fill
+        // follows the value almost directly (osdFillMs).
         Item {
+            id: osdLayer
             anchors.fill: parent
             opacity: win.mode === "osd" ? 1 : 0
             visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: 150 } }
+            Behavior on opacity { NumberAnimation { duration: win.mode === "osd" ? 60 : 130 } }
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                spacing: 10
-                Label { text: win.osdKind === "brightness" ? "" : win.volGlyph; font.family: Theme.iconFont; font.pixelSize: 14; Layout.preferredWidth: 18 }
+            // What the fill draws. It only glides while the OSD is on screen, so a hidden OSD
+            // snaps to the right level instead of replaying an old sweep.
+            property real level: win.osdFrac
+            Behavior on level {
+                enabled: win.mode === "osd" && win.osdFillMs > 0
+                NumberAnimation { duration: win.osdFillMs; easing.type: Easing.OutQuad }
+            }
+
+            // Fill: a full-width capsule cropped by a clipping box. The left end therefore matches
+            // the island's rounded end exactly, and the right edge is a straight line.
+            Item {
+                height: parent.height
+                width: parent.width * osdLayer.level
+                clip: true
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 6
-                    radius: 3
-                    color: Theme.faint
-                    Rectangle {
-                        height: parent.height
-                        radius: 3
-                        color: win.osdKind === "volume" && win.muted ? Theme.dim : Theme.fg
-                        width: parent.width * Math.min(1, win.osdKind === "brightness" ? Brightness.value : win.vol)
-                        Behavior on width { NumberAnimation { duration: 100 } }
-                        Behavior on color { ColorAnimation { duration: 150 } }
-                    }
+                    width: osdLayer.width
+                    height: parent.height
+                    radius: bg.radius
+                    color: Qt.alpha(Theme.fg, win.osdMuted ? 0.07 : 0.30)
+                    Behavior on color { ColorAnimation { duration: 120 } }
                 }
-                Label {
-                    text: win.osdKind === "brightness" ? Math.round(Brightness.value * 100) : win.muted ? "muted" : Math.round(win.vol * 100)
-                    color: Theme.dim
-                    font.pixelSize: 12
-                    Layout.preferredWidth: 30
-                    horizontalAlignment: Text.AlignRight
-                }
+            }
+
+            Label {
+                x: 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: 18
+                horizontalAlignment: Text.AlignHCenter
+                text: win.osdKind === "brightness" ? "󰖨" : win.volGlyph
+                color: win.osdMuted ? Theme.dim : Theme.fg
+                font.family: Theme.iconFont
+                font.pixelSize: win.osdKind === "brightness" ? 17 : 15
+            }
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: 36
+                horizontalAlignment: Text.AlignRight
+                text: win.osdMuted ? "muted" : Math.round(win.osdLevel * 100)
+                color: win.osdMuted ? Theme.dim : Theme.fg
+                font.family: win.fontFamily
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
             }
         }
 
@@ -642,7 +679,7 @@ Timer {
                             width: parent.width - (appNameLabel.visible ? appNameLabel.width + 10 : 0)
                             text: notifLayer.titleText
                             color: notifLayer.critical ? Theme.warn : Theme.fg
-                            font.family: Theme.font
+                            font.family: win.fontFamily
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
                             maximumLineCount: 1
@@ -657,8 +694,9 @@ Timer {
                             width: Math.min(implicitWidth, 100)
                             text: notifLayer.appLabel
                             color: Qt.alpha(Theme.fg, 0.4)
-                            font.family: Theme.font
+                            font.family: win.fontFamily
                             font.pixelSize: 12
+                            font.weight: Font.Medium
                             maximumLineCount: 1
                             elide: Text.ElideRight
                         }
@@ -668,8 +706,9 @@ Timer {
                         visible: notifLayer.hasBody
                         text: notifLayer.bodyText
                         color: Qt.alpha(Theme.fg, 0.62)
-                        font.family: Theme.font
+                        font.family: win.fontFamily
                         font.pixelSize: 13
+                        font.weight: Font.Medium
                         wrapMode: win.notifBodyLines > 1 ? Text.WordWrap : Text.NoWrap
                         maximumLineCount: win.notifBodyLines
                         elide: Text.ElideRight

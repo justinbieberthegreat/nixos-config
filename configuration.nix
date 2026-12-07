@@ -19,7 +19,20 @@
   boot.loader.efi.canTouchEfiVariables = true;
   boot.kernelPackages = pkgs.linuxPackages_latest;
   networking.hostName = "gatinho"; 
+  systemd.tmpfiles.rules = [
+  "w /sys/bus/platform/drivers/ideapad_acpi/VPC2004:00/conservation_mode - - - - 1"
+];
   networking.networkmanager.enable = true;
+  programs.nix-ld = {
+  enable = true;
+  libraries = with pkgs; [
+    webkitgtk_4_1
+    gtk3
+    glib
+    gdk-pixbuf
+    libsoup_3
+  ];
+};
 
 
   programs.niri.enable = true;
@@ -68,6 +81,7 @@ services.displayManager.sddm = {
     extraGroups = [ "networkmanager" "wheel" "video" ];
     packages = with pkgs; [
       alacritty
+      woeusb-ng
       discord
       thunderbird
       gradle_8
@@ -88,9 +102,9 @@ services.displayManager.sddm = {
       fish
       font-manager
       upscayl
+      android-tools
       awww
       btop
-      nmgui
       anki
       qbittorrent
       libnotify
@@ -102,8 +116,6 @@ services.displayManager.sddm = {
       bat 
       gcc 
       gnumake
-      tree-sitter
-      yt-dlp
       ffmpeg
       aria2
       vlc
@@ -112,7 +124,6 @@ services.displayManager.sddm = {
       curl
       python3
       telegram-desktop
-      dialect
       apostrophe
     ];
   };
@@ -125,7 +136,6 @@ services.displayManager.sddm = {
 
   environment.systemPackages = with pkgs; [
     adwaita-icon-theme
-    antigravity
     brave-origin
     inputs.zen-browser.packages.${pkgs.stdenv.hostPlatform.system}.default
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop
@@ -136,23 +146,15 @@ inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.chatgpt
       spotxArgs = [ "--hide" ];
     })
     ffmpeg
-    ungoogled-chromium
     xdg-user-dirs
-    pkgsUnstable.ani-cli
     mpv
+    pkgsUnstable.ani-cli
     (pkgs.callPackage ./echo-sddm.nix { src = inputs.echo-sddm-src; })
     helium
     (pkgs.callPackage ./package.nix { src = inputs.dl-desktop-src; })
     jdk21
        pkgsStremio.stremio-linux-shell
-   (mousam.overrideAttrs (old: {
-  postPatch = (old.postPatch or "") + ''
-    substituteInPlace src/frontendCardAirPollution.py \
-      --replace-fail \
-      'Gtk.Label(label=self.air_apllution_data["hourly"]["us_aqi"][idx])' \
-      'Gtk.Label(label=str(self.air_apllution_data["hourly"]["us_aqi"][idx]))'
-  '';
-}))
+       mousam
   ];
 
   fonts.packages = with pkgs; [
@@ -225,5 +227,5 @@ inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.chatgpt
     </fontconfig>
   '';
 
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 }
